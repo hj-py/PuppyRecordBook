@@ -5,6 +5,9 @@ const serializeFirebase = PuppySync.serialQueue();
 let firebasePushPromise = null;
 let firebasePullPromise = null;
 let firebaseAutoPromise = null;
+let firebaseQuietPromise = null;
+let nextQuietRefreshAt = 0;
+let quietRefreshFailures = 0;
 const feedingPlanVisibilityKey = "puppy-record-book-feeding-plan-visible";
 const localBackupIntervalMs = 5 * 60 * 1000;
 const maxLocalBackups = 3;
@@ -3424,6 +3427,8 @@ function buildSyncPayload(sourceState) {
       firebaseConfig: "",
     },
   };
+  syncState.settings = { ...syncState.settings };
+  delete syncState.settings.lastNotificationKey;
   delete syncState._pendingSync;
   return makeJsonSafe({
     version: 1,
@@ -4247,7 +4252,7 @@ async function mergeFirebasePull(services, ref, options = {}) {
 
 async function readFirebasePull(services, ref, options = {}) {
   const baseline = makeJsonSafe(state);
-  const snapshot = await services.getDoc(ref);
+  const snapshot = await PuppySync.readWithTimeout(services.getDoc(ref));
   options.checkTarget?.();
   if (!snapshot.exists()) {
     return { found: false, payload: null, summary: { localOnly: 0, remoteOnly: 0 }, wrote: false, needsPush: false };
@@ -4265,7 +4270,7 @@ async function readFirebasePull(services, ref, options = {}) {
 }
 
 async function verifyFirebaseWrite(services, ref, expectedPayload) {
-  const snapshot = await services.getDoc(ref);
+  const snapshot = await PuppySync.readWithTimeout(services.getDoc(ref));
   if (!snapshot.exists()) {
     throw new Error("Firebase write verification failed: puppy book was not found after push");
   }
@@ -4386,9 +4391,40 @@ function startFirebaseSyncLifecycle() {
   window.addEventListener("online", () => {
     if (hasPendingFirebasePush()) {
       scheduleAutoFirebaseSync(150);
+    } else {
+      quietFirebaseRefresh({ force: true });
     }
   });
+  window.addEventListener("focus", () => quietFirebaseRefresh());
+  window.setInterval(() => quietFirebaseRefresh(), 30000);
   window.setTimeout(() => handleAppResume({ force: true }), 0);
+}
+
+function quietFirebaseRefresh({ force = false } = {}) {
+  if (document.hidden || importInProgress || !hasFirebaseSettings() || (!force && Date.now() < nextQuietRefreshAt)) return Promise.resolve(false);
+  if (hasPendingFirebasePush() || state._pendingSync) { scheduleAutoFirebaseSync(150); return Promise.resolve(false); }
+  if (!firebaseQuietPromise) firebaseQuietPromise = serializeFirebase(async () => {
+    if (document.hidden || importInProgress || hasPendingFirebasePush() || state._pendingSync) return false;
+    const target = { code: state.sync.code, firebaseConfig: state.sync.firebaseConfig };
+    nextQuietRefreshAt = Date.now() + 30000;
+    try {
+      const config = parseFirebaseConfig(target.firebaseConfig);
+      const services = await getFirebaseServices(config);
+      const checkTarget = () => PuppySync.guardTarget(state.sync, target);
+      checkTarget();
+      const ref = services.doc(services.db, "puppy_books", target.code);
+      const result = await readFirebasePull(services, ref, { checkTarget });
+      quietRefreshFailures = 0;
+      if (result.found && result.needsPush) { markFirebasePushPending(); scheduleAutoFirebaseSync(250); }
+      return result.found;
+    } catch (error) {
+      quietRefreshFailures++;
+      nextQuietRefreshAt = Date.now() + Math.min(300000, 30000 * 2 ** Math.min(quietRefreshFailures - 1, 4));
+      renderSyncStatus(`Could not check for updates: ${getFirebaseErrorMessage(error)}. Local data is kept; checking again automatically.`);
+      return false;
+    }
+  }).finally(() => { firebaseQuietPromise = null; });
+  return firebaseQuietPromise;
 }
 
 async function handleAppResume({ force = false } = {}) {
@@ -4429,7 +4465,7 @@ function mergeSyncedPayload(payload, options = {}) {
   state.photos = localPhotos;
   syncProfileWeightFromRecords();
   persist({ skipAutoSync: true });
-  hydrateMainProfile();
+  if (!isEditableElement(document.activeElement)) hydrateMainProfile();
   if (currentView !== "profile" && !editingRecordId && !calendarEditingRecordId && !isEditableElement(document.activeElement)) {
     hydrateProfileForm();
     refreshCurrentView();
@@ -4491,6 +4527,7 @@ function mergeStates(local, remote, options = {}) {
   merged.foodSettings.snackAmounts = normalizeSnackAmounts(snackSource?.snackAmounts, merged.foodSettings.snacks);
   merged.foodSettings.snacksUpdatedAt = snackSource?.snacksUpdatedAt || "";
   merged.settings = chooseDefaultSection("settings", local.settings, remote.settings);
+  merged.settings.lastNotificationKey = local.settings?.lastNotificationKey || "";
   merged.vaccination = chooseDefaultSection("vaccination", local.vaccination, remote.vaccination);
   merged.sync = { ...remote.sync, ...local.sync };
   merged.bookmarks = mergeBookmarks(local.bookmarks || {}, remote.bookmarks || {});
@@ -4529,19 +4566,7 @@ function removeStarterSampleRecords(sourceState) {
 }
 
 function hasMergedStateChanges(local, merged) {
-  return !sameSignatureSet(getRecordSignatures(local.records || {}), getRecordSignatures(merged.records || {})) ||
-    !sameSignatureSet(getActiveSessionSignatures(local.activeSessions || {}), getActiveSessionSignatures(merged.activeSessions || {})) ||
-    stableJson(local.bookmarks || {}) !== stableJson(merged.bookmarks || {}) ||
-    stableJson(local.profile || {}) !== stableJson(merged.profile || {}) ||
-    stableJson(local.owner || {}) !== stableJson(merged.owner || {}) ||
-    stableJson(local.school || {}) !== stableJson(merged.school || {}) ||
-    stableJson(local.schoolSchedule || {}) !== stableJson(merged.schoolSchedule || {}) ||
-    stableJson(local.foodTimes || {}) !== stableJson(merged.foodTimes || {}) ||
-    stableJson(local.foodSettings || {}) !== stableJson(merged.foodSettings || {}) ||
-    stableJson(local.vaccination || {}) !== stableJson(merged.vaccination || {}) ||
-    stableJson(local.settings || {}) !== stableJson(merged.settings || {}) ||
-    !sameSignatureSet(local.deletedRecordIds || [], merged.deletedRecordIds || []) ||
-    !sameSignatureSet(local.stoppedSessionIds || [], merged.stoppedSessionIds || []);
+  return PuppySync.fingerprint(local) !== PuppySync.fingerprint(merged);
 }
 
 function stableJson(value) {

@@ -1,0 +1,12 @@
+[
+  {
+    "date": "2026-09-09",
+    "record": {"id": "fixture", "type": "food", "time": "11:00", "amount": "10g"},
+    "key": "10:2026-09-094:food5:11:003:10g0:0:0:1:02:600:0:1:01:01:01:0"
+  },
+  {
+    "date": "2026-09-09",
+    "record": {"id": "fixture", "type": "food", "time": "11:00", "amount": "10g", "note": "B\u00fcrste \ud83d\ude42", "foodComponents": [{"name": "Food A", "amount": "8g"}, {"name": "Food B", "amount": "2g"}], "snackCountsAsFood": true},
+    "key": "10:2026-09-094:food5:11:003:10g9:B\u00fcrste \ud83d\ude420:0:1:02:600:0:1:26:Food A2:8g6:Food B2:2g1:11:01:0"
+  }
+]

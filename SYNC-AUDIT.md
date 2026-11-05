@@ -1,5 +1,15 @@
 # Sync and Data-Safety Audit
 
+## Follow-Up: 2026-11-05
+
+The cloud document was readable, but it contained newer records and feeding settings that the running Windows widget had not received. Version 30 retried pending writes but did not regularly read changes from other devices. A second problem was inconsistent same-timestamp record comparison between Windows and JavaScript.
+
+Web v110 and Windows v31 add quiet incoming-update checks, one shared record comparison specification, normalized confirmation checks, device-local notification receipts, safe timeouts for read-only browser operations, and Windows access-token refresh. Unchanged background reads do not rebuild the UI or save the local book; Windows uses a small revision-only read before reloading an unchanged document. Reads still count against Firebase usage.
+
+Private local/cloud snapshots were copied before testing. Offline replay of those snapshots produced matching Windows/JavaScript merged-record digests. The diagnostic command did not write to Firebase. These findings do not demonstrate that every reported error had the same cause, and a physical iPhone/iPad was not tested. The structural risks below still apply.
+
+## Previous Review
+
 Reviewed: 2026-10-27. Scope: the iPhone/iPad PWA, browser quick widget, and Windows native mini app, focusing on local saves, Firestore transactions, merges, recovery, and record editing. This is a focused code and synthetic-test audit, not a guarantee that every app feature or all production conditions are safe.
 
 ## Fixed In This Workspace

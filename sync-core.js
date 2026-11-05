@@ -13,6 +13,24 @@
     const difference = time(a.updatedAt) - time(b.updatedAt);
     return difference ? (difference > 0 ? a : b) : (stable(a) >= stable(b) ? a : b);
   }
+  const pack = values => values.map(value => { const text = String(value ?? ""); return `${text.length}:${text}`; }).join("");
+  const recordFields = new Set(["id", "updatedAt", "type", "time", "amount", "note", "startTime", "endTime", "durationMinutes", "reminderMinutes", "foodKind", "snackName", "foodComponents", "snackCountsAsFood", "accident", "abnormalPoop", "_date"]);
+  // UTF-16 lengths and the field order are shared with the Windows client.
+  function recordKey(date, record) {
+    const parts = Array.isArray(record.foodComponents) ? record.foodComponents : [];
+    return pack([date, record.type, record.time, record.amount, record.note, record.startTime, record.endTime,
+      Number(record.durationMinutes) || 0, Number(record.reminderMinutes ?? 60), record.foodKind, record.snackName,
+      parts.length, ...parts.flatMap(part => [part.name, part.amount]), record.snackCountsAsFood ? "1" : "0",
+      record.accident ? "1" : "0", record.abnormalPoop ? "1" : "0"]);
+  }
+  const extraRecordFields = record => Object.fromEntries(Object.entries(record).filter(([key]) => !recordFields.has(key)));
+  function recordWinner(a, b) {
+    if (!a) return b;
+    const difference = time(a.updatedAt) - time(b.updatedAt);
+    if (difference) return difference > 0 ? a : b;
+    const keyA = recordKey(a._date, a), keyB = recordKey(b._date, b);
+    return keyA === keyB ? (stable(extraRecordFields(a)) >= stable(extraRecordFields(b)) ? a : b) : (keyA >= keyB ? a : b);
+  }
   function mergeRecords(local = {}, remote = {}, deletedIds = []) {
     const deleted = new Set(deletedIds);
     const byId = new Map();
@@ -23,7 +41,7 @@
           const id = record.id || `legacy-${date}-${stable(record)}`;
           if (deleted.has(id)) continue;
           const candidate = { ...record, id, _date: date };
-          byId.set(id, latest(byId.get(id), candidate));
+          byId.set(id, recordWinner(byId.get(id), candidate));
         }
       }
     }
@@ -49,6 +67,13 @@
       return next;
     };
   }
+  function readWithTimeout(operation, milliseconds = 15000) {
+    let timer;
+    return new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("Firebase read timed out. Local data is kept; try again when the connection is available.")), milliseconds);
+      Promise.resolve(operation).then(resolve, reject);
+    }).finally(() => clearTimeout(timer));
+  }
   function guardTarget(current, expected) {
     if (current?.code !== expected.code || current?.firebaseConfig !== expected.firebaseConfig)
       throw new Error("Sync settings changed during the request. Nothing from the previous book was applied; retry with the current settings.");
@@ -59,12 +84,29 @@
       ? `Shared book is large (about ${Math.round(bytes / 1024)} KiB as a JSON estimate, not an exact Firestore measurement). Firestore has a 1 MiB document limit. Export your records and plan a storage upgrade.`
       : "";
   }
+  function sharedSettings(settings = {}) {
+    const { lastNotificationKey, ...shared } = settings;
+    return shared;
+  }
+  function fingerprint(book) {
+    const result = {};
+    for (const key of ["profile", "owner", "school", "schoolSchedule", "foodTimes", "foodSettings", "vaccination", "bookmarks"]) result[key] = book[key] || {};
+    result.settings = sharedSettings(book.settings);
+    result.records = Object.entries(book.records || {}).flatMap(([date, entries]) => entries.map(record =>
+      pack([record.id, time(record.updatedAt), recordKey(date, record), stable(extraRecordFields(record))]))).sort();
+    result.activeSessions = Object.entries(book.activeSessions || {}).map(([type, session]) =>
+      pack([type, session.id, time(session.start), time(session.updatedAt)])).sort();
+    result.deletedRecordIds = [...new Set(book.deletedRecordIds || [])].sort();
+    result.stoppedSessionIds = [...new Set(book.stoppedSessionIds || [])].sort();
+    return stable(result);
+  }
   function mergeBook(local, remote, firstPull = false) {
     const merged = { ...remote, ...local, _pendingSync: local._pendingSync };
     for (const key of ["profile", "owner", "school", "schoolSchedule", "foodTimes", "foodSettings", "vaccination", "settings"]) {
       const a = local[key] || {}, b = remote[key];
       merged[key] = b && ((firstPull && !time(a.updatedAt)) || time(b.updatedAt) > time(a.updatedAt)) ? clone(b) : clone(a);
     }
+    merged.settings.lastNotificationKey = local.settings?.lastNotificationKey || "";
     const a = local.foodSettings || {}, b = remote.foodSettings || {};
     const snacks = (firstPull && !time(a.snacksUpdatedAt)) || time(b.snacksUpdatedAt) > time(a.snacksUpdatedAt) ? b : a;
     for (const key of ["snacks", "snackAmounts", "snacksUpdatedAt"]) if (snacks[key] !== undefined) merged.foodSettings[key] = clone(snacks[key]);
@@ -92,11 +134,9 @@
     const records = new Map(Object.entries(remote.records).flatMap(([date, entries]) => entries.map(record => [record.id, { date, record }])));
     for (const [date, entries] of Object.entries(expected.records)) for (const record of entries) {
       const match = records.get(record.id), actual = match?.record;
-      const compact = value => Object.fromEntries(Object.entries(value).filter(([key, entry]) =>
-        entry !== "" && entry !== null && entry !== undefined && entry !== false && !(Array.isArray(entry) && !entry.length) &&
-        !(key === "reminderMinutes" && value.type !== "vaccine" && Number(entry) === 60)));
       if (!deleted.has(record.id) && (!actual || time(actual.updatedAt) < time(record.updatedAt) ||
-          (time(actual.updatedAt) === time(record.updatedAt) && (match.date !== date || stable(compact(actual)) !== stable(compact(record)))))) {
+          (time(actual.updatedAt) === time(record.updatedAt) && (recordKey(match.date, actual) !== recordKey(date, record) ||
+            stable(extraRecordFields(actual)) !== stable(extraRecordFields(record)))))) {
         throw new Error("Firebase has not confirmed all records. Changes remain pending.");
       }
     }
@@ -120,7 +160,7 @@
         throw new Error(`Firebase has not confirmed ${label}. Changes remain pending.`);
     };
     for (const key of ["profile", "owner", "school", "schoolSchedule", "foodTimes", "vaccination", "settings"]) {
-      confirmVersioned(expected[key], remote[key], key);
+      confirmVersioned(key === "settings" ? sharedSettings(expected[key]) : expected[key], key === "settings" ? sharedSettings(remote[key]) : remote[key], key);
     }
     if (expected.foodSettings) {
       const { snacks, snackAmounts, snacksUpdatedAt, ...wanted } = expected.foodSettings;
@@ -135,7 +175,7 @@
       confirmVersioned(bookmark(value), bookmark(remote.bookmarks?.[date]), `bookmark ${date}`);
     }
   }
-  const api = { clone, stable, latest, mergeRecords, mergeBook, remoteData, serialQueue, guardTarget, capacityWarning, assertRecordsPresent };
+  const api = { clone, stable, latest, pack, recordKey, sharedSettings, fingerprint, mergeRecords, mergeBook, remoteData, serialQueue, readWithTimeout, guardTarget, capacityWarning, assertRecordsPresent };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.PuppySync = api;
 })(globalThis);

@@ -74,6 +74,95 @@ test('newer version of a record wins and moving dates cannot duplicate an ID', (
   const merged = core.mergeRecords({ [day]: [old] }, { '2026-09-10': [latest] });
   assert.deepEqual(merged, { '2026-09-10': [latest] });
 });
+
+test('web and Windows record keys follow the same shared Unicode fixtures', () => {
+  for (const fixture of require('./record-keys.json')) assert.equal(core.recordKey(fixture.date, fixture.record), fixture.key);
+});
+
+test('a timed-out read releases the queue and its late result cannot be applied', async () => {
+  let resolveRead;
+  const delayed=new Promise(resolve=>{resolveRead=resolve;});
+  const queue=core.serialQueue();
+  let applied=0;
+  const first=queue(async()=>{await core.readWithTimeout(delayed,5);applied++;});
+  await assert.rejects(first,/read timed out/);
+  const next=await queue(async()=>42);
+  assert.equal(next,42);
+  resolveRead('late data');
+  await Promise.resolve();
+  assert.equal(applied,0);
+});
+
+test('equal-version conflicts choose time before amount in either merge order', () => {
+  const early = {id:'same',type:'food',time:'10:00',amount:'20g',updatedAt:stamp};
+  const later = {...early,time:'11:00',amount:'10g'};
+  for (const [a,b] of [[early,later],[later,early]]) assert.equal(core.mergeRecords({[day]:[a]},{[day]:[b]})[day][0].time,'11:00');
+});
+
+test('native empty defaults and equivalent timestamps do not cause false receipt failures', () => {
+  const expected = book([{...record('a'), updatedAt:'2026-09-09T10:00:00.000Z',amount:'',durationMinutes:0,reminderMinutes:60,accident:false,foodComponents:[]}]);
+  assert.doesNotThrow(()=>core.assertRecordsPresent(expected,book([record('a')])));
+  assert.equal(core.fingerprint(expected),core.fingerprint(book([record('a')])));
+});
+
+test('notification receipts are device-local and cannot trigger another shared save', () => {
+  const a=book(), b=book();
+  a.settings={foodAlarmEnabled:true,updatedAt:stamp,lastNotificationKey:'phone-a'};
+  b.settings={foodAlarmEnabled:true,updatedAt:stamp,lastNotificationKey:'phone-b'};
+  assert.equal(core.fingerprint(a),core.fingerprint(b));
+  assert.doesNotThrow(()=>core.assertRecordsPresent(a,b));
+  assert.equal(core.mergeBook(a,b).settings.lastNotificationKey,'phone-a');
+});
+
+test('quiet foreground checks pick up remote records without writing the cloud or redrawing an unchanged book', async () => {
+  const client=app('app.js',book([record('local')]));
+  let commits=0;
+  server(client,book([record('local'),record('other-phone')]),{commit:async()=>commits++});
+  client.run('var draws=0; refreshCurrentView=()=>draws++;');
+  await client.run('quietFirebaseRefresh({force:true})');
+  assert.equal(client.state().records[day].length,2);
+  const stored=client.storage.get('puppy-record-book-state');
+  const draws=client.run('draws');
+  await client.run('quietFirebaseRefresh({force:true})');
+  assert.equal(commits,0);
+  assert.equal(client.storage.get('puppy-record-book-state'),stored);
+  assert.equal(client.run('draws'),draws);
+});
+
+test('quiet read failures back off without converting a clean device into a push retry', async () => {
+  const client=app();
+  const before=client.state();
+  server(client,book(),{read:async()=>{throw Error('Network unavailable');}});
+  await client.run('quietFirebaseRefresh({force:true})');
+  assert.deepEqual(client.state(),before);
+  assert.equal(client.state()._pendingSync,undefined);
+  assert.ok(client.run('nextQuietRefreshAt')>Date.now());
+  assert.match(client.run('elements.homeSyncStatus.textContent'),/Could not check for updates/);
+});
+
+test('quiet checks skip hidden pages and preserve an active calendar draft', async () => {
+  const client=app('app.js',book([record('local')]));
+  let reads=0;
+  server(client,book([record('local'),record('remote')]),{read:async()=>reads++});
+  client.context.document.hidden=true;
+  await client.run('quietFirebaseRefresh({force:true})');
+  assert.equal(reads,0);
+  client.context.document.hidden=false;
+  client.run(`selectedDate='${day}'; currentView='calendar'; calendarEditingRecordId='local'; elements.calendarEditorNote.value='Still typing'; refreshCurrentView=()=>{throw Error('draft replaced')};`);
+  await client.run('quietFirebaseRefresh({force:true})');
+  assert.equal(client.run('elements.calendarEditorNote.value'),'Still typing');
+  assert.ok(client.state().records[day].some(r=>r.id==='remote'));
+});
+
+test('browser widget does not persist or render a book that has not changed', async () => {
+  const client=app('quick-widget.js');
+  server(client);
+  client.run('var draws=0; render=()=>draws++;');
+  const stored=client.storage.get('puppy-record-book-state');
+  await client.run('pullQuietly()');
+  assert.equal(client.storage.get('puppy-record-book-state'),stored);
+  assert.equal(client.run('draws'),0);
+});
 test('stops defeat old active timers, double stops create one completed record', () => {
   const a = book([{ ...record('session-sleep1'), type: 'sleep' }]), b = clone(a);
   a.activeSessions.sleep = { id: 'sleep1', start: stamp, updatedAt: stamp };

@@ -26,6 +26,8 @@ let syncPending = localStorage.getItem(pendingSyncKey) === "1";
 const serializeFirebase = PuppySync.serialQueue();
 let pushPromise = null;
 let pullPromise = null;
+let nextRemoteCheckAt = 0;
+let remoteCheckFailures = 0;
 let feedingPlanVisible = localStorage.getItem(feedingPlanVisibilityKey) !== "0";
 let localStateUnreadable = false;
 const state = loadState();
@@ -74,6 +76,7 @@ function init() {
   window.setInterval(render, 1000);
   window.addEventListener("focus", resumeSync);
   window.addEventListener("online", resumeSync);
+  window.setInterval(() => { if (!document.hidden) resumeSync(); }, 30000);
   window.addEventListener("storage", (event) => {
     if (event.key !== storageKey || !event.newValue) return;
     const incoming = JSON.parse(event.newValue);
@@ -387,7 +390,7 @@ async function syncNowExclusive() {
       writtenPayload = getSyncPayload(merged);
       transaction.set(ref, { bookData: writtenPayload, updatedAt: new Date().toISOString() });
     });
-    const confirmed = await services.getDoc(ref);
+    const confirmed = await PuppySync.readWithTimeout(services.getDoc(ref));
     checkTarget();
     if (!confirmed.exists()) throw new Error("Firebase did not confirm the puppy book");
     PuppySync.assertRecordsPresent(writtenPayload, confirmed.data().bookData);
@@ -427,6 +430,7 @@ async function pullQuietly() {
 
 async function pullQuietlyExclusive() {
   if (localStateUnreadable) return;
+  if (document.hidden || Date.now() < nextRemoteCheckAt) return;
   if (pullInProgress || syncInProgress) {
     return;
   }
@@ -435,21 +439,28 @@ async function pullQuietlyExclusive() {
     return;
   }
   pullInProgress = true;
+  nextRemoteCheckAt = Date.now() + 30000;
   try {
     const target = { code: state.sync.code, firebaseConfig: state.sync.firebaseConfig };
     const services = await getFirebaseServices(settings);
     PuppySync.guardTarget(state.sync, target);
-    const snapshot = await services.getDoc(services.doc(services.db, "puppy_books", target.code));
+    const snapshot = await PuppySync.readWithTimeout(services.getDoc(services.doc(services.db, "puppy_books", target.code)));
     PuppySync.guardTarget(state.sync, target);
     if (snapshot.exists()) {
+      const before = PuppySync.fingerprint(state);
       mergeRemote(snapshot.data().bookData);
       state.sync.lastSync = new Date().toLocaleString();
-      persist();
-      updateWidgetTitle();
-      render();
+      if (before !== PuppySync.fingerprint(state)) {
+        persist();
+        updateWidgetTitle();
+        render();
+      }
+      remoteCheckFailures = 0;
     }
-  } catch {
-    // Keep the widget quiet during background checks.
+  } catch (error) {
+    remoteCheckFailures++;
+    nextRemoteCheckAt = Date.now() + Math.min(300000, 30000 * 2 ** Math.min(remoteCheckFailures - 1, 4));
+    setStatus(`Could not check updates: ${getFirebaseErrorMessage(error)}. Local data is kept; checking again automatically.`);
   } finally {
     pullInProgress = false;
     if (syncPending) pushSoon();
@@ -490,6 +501,7 @@ function getSyncPayload(source = state) {
     })
   );
   delete payload.data._pendingSync;
+  payload.data.settings = PuppySync.sharedSettings(payload.data.settings);
   return payload;
 }
 

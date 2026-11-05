@@ -1,5 +1,17 @@
 # Puppy Record Book PWA and Sync
 
+## November 5 Sync Follow-Up (Web v110 / Windows v31)
+
+- Quiet incoming-update checks run approximately every 30 seconds while the web app is visible. Windows checks every 30 seconds while visible, or every two minutes while hidden, and checks again when activated. These checks do not save or redraw an unchanged book. Windows checks the document revision before downloading the full book again. Reads count against Firebase usage.
+- Failed background reads are visible and retry with backoff. Read-only browser requests time out after 15 seconds so an unavailable read cannot hold up the sync queue indefinitely. Transactions are **not** abandoned with a timeout: an outstanding transaction can still commit, and starting a competing writer would be unsafe.
+- Equal-version record conflicts use the same comparison in Windows and JavaScript, including empty defaults, Unicode text and timestamp precision. Shared fixture tests cover both clients. Keep every device updated: an old client can still use an old tie-break rule.
+- Notification delivery receipts are device-local. They do not trigger another shared write or a false settings-confirmation error.
+- Windows renews its existing login using its refresh token instead of creating a new anonymous identity whenever the access token expires. Tokens remain in memory, not a new plaintext settings file. A project/configuration change discards the previous project's cached identity.
+
+Read-only investigation found newer records/settings on Firebase than in the Windows save. Local and cloud snapshots were preserved privately outside the project. The new Windows and JavaScript mergers produced identical record digests for those snapshots. No diagnostic command wrote them back to Firebase. Automated tests do not prove that all phone/network conditions are fixed.
+
+The Windows `--inspect-snapshots <local-json> <firestore-document-json>` command is read-only and reports counts and a digest, not records, credentials or sync codes. Backups contain private information; do not commit them to GitHub.
+
 ## October 27 Sync Audit (Web v109 / Windows v30)
 
 - Confirmation now checks profiles, settings, bookmarks, food/snack settings, record dates and timer identities, in addition to records and deletion markers. A missing confirmation stays pending.
