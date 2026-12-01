@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net5.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>leo-widget.ico</ApplicationIcon>
+    <AssemblyName>PuppyQuickLog</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="leo-widget.ico" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../tests/record-keys.json" Link="record-keys.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../tests/pairing-fixture.json" Link="pairing-fixture.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../google-g.png" Link="google-g.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,5 @@
 const storageKey = "puppy-record-book-state";
+const { parseFirebaseConfig, getFirebaseErrorMessage } = PuppySync;
 const backupStorageKey = "puppy-record-book-state-backups";
 const pendingSyncStorageKey = "puppy-record-book-firebase-pending";
 const serializeFirebase = PuppySync.serialQueue();
@@ -8,6 +9,14 @@ let firebaseAutoPromise = null;
 let firebaseQuietPromise = null;
 let nextQuietRefreshAt = 0;
 let quietRefreshFailures = 0;
+let firebaseLiveReader = null;
+let firebaseLiveTarget = null;
+let firebaseLiveStartPromise = null;
+let firebaseLiveGeneration = 0;
+const loadFirebaseServices = PuppySync.cachedServices(createFirebaseServices);
+let googleAccountUI = null;
+let profilePhoto = null;
+let profileFormBaseline = new Map();
 const feedingPlanVisibilityKey = "puppy-record-book-feeding-plan-visible";
 const localBackupIntervalMs = 5 * 60 * 1000;
 const maxLocalBackups = 3;
@@ -102,10 +111,10 @@ let touchTrackingPull = false;
 let touchGestureActive = false;
 let pullRefreshInProgress = false;
 let editingRecordId = null;
-let firebaseServices = null;
 let autoSyncTimer = null;
 let firebaseRetryTimer = null;
 let firebaseRetryCount = 0;
+let lastPushIssue = "";
 let activeTimerInterval = null;
 let autoSyncInProgress = false;
 let autoSyncQueued = false;
@@ -243,6 +252,7 @@ const elements = {
   activeSessionTimers: document.querySelector("#activeSessionTimers"),
   quickLogStatus: document.querySelector("#quickLogStatus"),
   homeSyncStatus: document.querySelector("#homeSyncStatus"),
+  homeSyncDetails: document.querySelector("#homeSyncDetails"),
   quickSnackChooser: document.querySelector("#quickSnackChooser"),
   quickSnackName: document.querySelector("#quickSnackName"),
   cancelQuickSnack: document.querySelector("#cancelQuickSnack"),
@@ -295,10 +305,8 @@ const elements = {
   foodReminderList: document.querySelector("#foodReminderList"),
   installAppButton: document.querySelector("#installAppButton"),
   installStatus: document.querySelector("#installStatus"),
-  syncCode: document.querySelector("#syncCode"),
   pushFirebaseButton: document.querySelector("#pushFirebaseButton"),
   pullFirebaseButton: document.querySelector("#pullFirebaseButton"),
-  firebaseConfig: document.querySelector("#firebaseConfig"),
   exportExcelButton: document.querySelector("#exportExcelButton"),
   importDataInput: document.querySelector("#importDataInput"),
   exportBookBackupButton: document.querySelector("#exportBookBackupButton"),
@@ -312,6 +320,13 @@ init();
 
 function init() {
   clearRetiredGpsSettings();
+  profilePhoto = PuppyPhoto.create({ storage: localStorage, display: src => {
+    const next = (src === null ? getLatestPhoto()?.src : src) || defaultPhoto;
+    if (elements.heroPhoto.getAttribute("src") !== next) elements.heroPhoto.src = next;
+    document.querySelector("#removeProfilePhoto").disabled = next === defaultPhoto;
+  }, status: message => { document.querySelector("#photoSyncStatus").textContent = message; } });
+  profilePhoto.select(photoScope());
+  window.addEventListener("storage", profilePhoto.stored);
   elements.puppyName.value = state.profile.name;
   elements.adultWeight.value = state.profile.weightKg;
   const foodRecommendationChanged = refreshFoodRecommendationIfNeeded();
@@ -320,7 +335,6 @@ function init() {
   }
   hydrateProfileForm();
   syncProfileWeightFromRecords();
-  elements.heroPhoto.src = getLatestPhoto()?.src || defaultPhoto;
   elements.recordTime.value = new Date().toTimeString().slice(0, 5);
   updateAmountField();
 
@@ -331,7 +345,44 @@ function init() {
   startFirebaseSyncLifecycle();
   startActiveSessionTimer();
   renderMain();
-  renderSyncStatus(hasPendingFirebasePush() ? "Saved on this device. Waiting to sync." : state.sync.lastSync ? `Last Firebase sync: ${state.sync.lastSync}` : "Saved on this device. Sync is not connected yet.");
+  if (hasPendingFirebasePush()) renderSyncStatus("Saved on this device. Waiting to sync.", "Sync pending");
+  else if (state.sync.lastSync) renderSyncStatus(`Last Firebase sync: ${state.sync.lastSync}`, "Last sync: " + state.sync.lastSync);
+  else renderSyncStatus("Saved on this device. Sync is not connected yet.", "On this device");
+  googleAccountUI = PuppyGoogleUI.attach({
+    button: document.querySelector("#googleSignIn"), signOutButton: document.querySelector("#googleSignOut"), label: document.querySelector("#googleAccountLabel"),
+    load: () => state.sync.firebaseConfig ? loadFirebaseServices(parseFirebaseConfig(state.sync.firebaseConfig)) : null,
+    sync: () => state.sync,
+    saveCode: code => { state.sync.code = code; persist({ skipAutoSync: true }); },
+    serialize: serializeFirebase, working: () => Boolean(firebasePushPromise || firebaseAutoPromise || firebasePullPromise),
+    pause: stopFirebaseLiveUpdates,
+    resume: () => { if (!googleAccountUI?.paused) handleAppResume({ force: true }); },
+    report: message => { renderSyncStatus(message); showToast(message, 6500); },
+  });
+  bootstrapHostedFirebase();
+}
+
+async function bootstrapHostedFirebase() {
+  if (!/\.(web\.app|firebaseapp\.com)$/.test(window.location.hostname)) return;
+  const invitation = new URLSearchParams(window.location.hash.slice(1)).get("book-invitation");
+  if (invitation) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  if (invitation && !/^[a-f0-9]{32}$/.test(invitation)) { renderSyncStatus("This invitation link is invalid. Your current connection is unchanged."); return; }
+  if (invitation && state.sync.code && state.sync.code !== invitation) { renderSyncStatus("This device is already connected to another book. Its data and connection were kept; use its connected Google account."); return; }
+  if (state.sync.firebaseConfig && !invitation) return;
+  try {
+    const response = await PuppySync.readWithTimeout(fetch("/__/firebase/init.json", { cache: "no-store" }));
+    if (!response.ok) throw new Error("Hosting configuration is unavailable");
+    const config = await response.json();
+    if (!config.projectId || !config.apiKey || (state.sync.firebaseConfig && !invitation)) return;
+    config.bookAccess = "invitation-v1";
+    if (invitation) state.sync.code = invitation;
+    state.sync.firebaseConfig = JSON.stringify(config, null, 2);
+    persist({ skipAutoSync: true });
+    googleAccountUI?.prepare();
+    renderSyncStatus("Ready for Google sign-in.");
+    if (invitation) handleAppResume({ force: true });
+  } catch {
+    renderSyncStatus("Could not connect to the app service. Your records are kept; reopen when online.");
+  }
 }
 
 function clearRetiredGpsSettings() {
@@ -583,6 +634,10 @@ function bindEvents() {
 
   elements.installAppButton.addEventListener("click", installPwa);
   elements.pushFirebaseButton.addEventListener("click", pushFirebaseSync);
+  elements.homeSyncDetails.addEventListener("click", () => {
+    navigateToView("profile");
+    elements.syncStatus.scrollIntoView({ block: "center" });
+  });
   elements.pullFirebaseButton.addEventListener("click", pullFirebaseSync);
   elements.exportExcelButton.addEventListener("click", exportExcelData);
   elements.importDataInput.addEventListener("change", importData);
@@ -590,17 +645,18 @@ function bindEvents() {
   elements.importBookBackupInput.addEventListener("change", importBookBackup);
   elements.recoverBackupButton.addEventListener("click", recoverLatestLocalBackup);
 
-  [elements.syncCode, elements.firebaseConfig].forEach((input) => {
-    input.addEventListener("input", () => {
-      state.sync.code = elements.syncCode.value.trim();
-      state.sync.firebaseConfig = elements.firebaseConfig.value.trim();
-      persist({ skipAutoSync: true });
-    });
-  });
-
   elements.photoInput.addEventListener("change", async (event) => {
     await addProfilePhotoFromInput(event.target);
-    renderMain();
+  });
+  document.querySelector("#removeProfilePhoto").addEventListener("click", () => {
+    const scope = photoScope();
+    if (!window.confirm(scope === "device" ? "Remove this device's profile photo?" : "Remove the profile photo for everyone using this book?")) return;
+    try {
+      profilePhoto.select(scope);
+      if (scope !== "device") profilePhoto.remove();
+      if (state.photos.length) { state.photos = []; persist({skipAutoSync:true}); }
+      profilePhoto.draw();
+    } catch { showToast("Couldn't save the photo removal. Your records are unchanged.", 6500); }
   });
 
   document.addEventListener("touchstart", handleTouchStart, { passive: true });
@@ -688,7 +744,6 @@ function renderMain() {
   renderCategory();
   renderHomeMonthlyAverage();
   renderHomeBookmarkSummary();
-  elements.heroPhoto.src = getLatestPhoto()?.src || defaultPhoto;
 }
 
 function renderDayView() {
@@ -1608,23 +1663,28 @@ function renderQuickLogButtons() {
     button.classList.toggle("active", Boolean(session));
     if (timedQuickTypes.includes(button.dataset.action)) {
       const label = typeConfig[button.dataset.action].label;
-      button.textContent = session ? `Stop ${label} ${getElapsedSessionText(session)}` : label;
+      const text = session ? `Stop ${label} ${getElapsedSessionText(session)}` : label;
+      if (button.textContent !== text) button.textContent = text;
     }
   });
   const sessions = Object.entries(state.activeSessions || {})
     .map(([type, value]) => [type, normalizeActiveSession(type, value)])
     .filter(([, session]) => session?.start);
   elements.activeSessionCount.textContent = sessions.length;
-  elements.activeSessionTimers.innerHTML = sessions
-    .map(
-      ([type, session]) => `
-        <button type="button" data-active-session="${escapeHtml(type)}">Stop ${escapeHtml(typeConfig[type]?.label || type)} ${escapeHtml(getElapsedSessionText(session))}</button>
-      `
-    )
-    .join("");
-  elements.activeSessionTimers.querySelectorAll("[data-active-session]").forEach((button) => {
-    button.addEventListener("click", () => toggleTimedQuickLog(button.dataset.activeSession));
-  });
+  const remaining = new Map(Array.from(elements.activeSessionTimers.children, button => [button.dataset.activeSession, button]));
+  for (const [type, session] of sessions) {
+    let button = remaining.get(type);
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button"; button.dataset.activeSession = type;
+      button.addEventListener("click", () => toggleTimedQuickLog(type));
+      elements.activeSessionTimers.append(button);
+    }
+    remaining.delete(type);
+    const text = `Stop ${typeConfig[type]?.label || type} ${getElapsedSessionText(session)}`;
+    if (button.textContent !== text) button.textContent = text;
+  }
+  for (const button of remaining.values()) button.remove();
 }
 
 function renderFeedingPlanNotice() {
@@ -1763,7 +1823,7 @@ function getActiveSession(type) {
 function startActiveSessionTimer() {
   window.clearInterval(activeTimerInterval);
   activeTimerInterval = window.setInterval(() => {
-    if (currentView === "main" && Object.keys(state.activeSessions || {}).length) {
+    if (!document.hidden && currentView === "main" && Object.keys(state.activeSessions || {}).length) {
       renderQuickLogButtons();
     }
   }, 1000);
@@ -2242,15 +2302,29 @@ function clearEditMode() {
 }
 
 async function addProfilePhotoFromInput(input) {
-  const files = Array.from(input.files || []);
-  const file = files[0];
-  if (file) {
-    const photo = await imageFileToProfileDataUrl(file);
-    state.photos = [{ id: createId(), src: photo, date: toKey(today), name: file.name || "puppy-photo.jpg" }];
-  }
+  const file = input.files?.[0], scope = photoScope();
   input.value = "";
-  elements.heroPhoto.src = getLatestPhoto()?.src || defaultPhoto;
-  persist();
+  if (!file) return;
+  try {
+    const jpeg = await PuppyPhoto.fromFile(file);
+    if (scope !== photoScope()) throw new Error("Your book changed. Choose the photo again.");
+    profilePhoto.select(scope);
+    if (scope === "device") {
+      state.photos = [{ id: createId(), src: "data:image/jpeg;base64," + jpeg, date: toKey(today) }];
+      if (!persist({skipAutoSync:true})) return;
+      profilePhoto.draw();
+      if (state.photos.length) showToast("Photo kept on this device. To share it, choose it again after connecting your book.");
+    } else {
+      profilePhoto.choose(jpeg);
+      showToast("Profile photo saved on this device.");
+    }
+  } catch (error) { showToast(error.message || "Couldn't save the photo. Your records are unchanged.", 6500); }
+}
+
+function photoScope() {
+  try { if (state.sync.code) return parseFirebaseConfig(state.sync.firebaseConfig).projectId + ":" + state.sync.code; }
+  catch { /* Keep a disconnected profile local. */ }
+  return "device";
 }
 
 function getCategoryRecords(type) {
@@ -3032,10 +3106,12 @@ function hydrateProfileForm() {
   populateSnackSelect(elements.snackName);
   populateSnackSelect(elements.calendarSnackName);
   renderFoodRecommendationStatus();
-  elements.syncCode.value = state.sync.code;
-  elements.firebaseConfig.value = state.sync.firebaseConfig;
-  renderSyncStatus(state.sync.lastSync ? `Last sync: ${state.sync.lastSync}` : "Use the same sync code and Firebase config on each phone. Auto-sync runs after edits.");
+  rememberProfileForm();
 }
+
+function profileInputValue(input) { return input.type === "checkbox" ? input.checked : input.value; }
+function rememberProfileForm() { profileFormBaseline = new Map(getProfileInputs().map(input => [input, profileInputValue(input)])); }
+function hasProfileDraft() { return getProfileInputs().some(input => profileFormBaseline.has(input) && profileInputValue(input) !== profileFormBaseline.get(input)); }
 
 function syncProfileFromForm() {
   const before = {
@@ -3105,6 +3181,12 @@ function syncProfileFromForm() {
 }
 
 function saveProfileFormChanges() {
+  if (profileFormBaseline.size) {
+    // Rebase only edited controls onto the latest incoming profile/settings.
+    const edits = getProfileInputs().filter(input => profileInputValue(input) !== profileFormBaseline.get(input)).map(input => [input, profileInputValue(input)]);
+    hydrateProfileForm();
+    for (const [input, value] of edits) { if (input.type === "checkbox") input.checked = value; else input.value = value; }
+  }
   syncProfileFromForm();
   persist();
   hydrateMainProfile();
@@ -3113,6 +3195,7 @@ function saveProfileFormChanges() {
   renderReminderSections();
   renderFeedingPlanNotice();
   updateFoodTargetModeUI();
+  rememberProfileForm();
 }
 
 function getComparableSection(section = {}) {
@@ -3409,16 +3492,11 @@ function updateInstallStatus(message) {
   elements.installStatus.textContent = message || (standalone ? "Installed as an app." : "Install the app from Safari or Chrome to use it from the home screen.");
 }
 
-function getSyncPayload() {
-  syncProfileWeightFromRecords();
-  return buildSyncPayload(state);
-}
-
 function buildSyncPayload(sourceState) {
   const syncState = {
     ...sourceState,
     photos: [],
-    records: compactSyncRecords(sourceState.records || {}),
+    records: PuppySync.compactRecords(sourceState.records || {}),
     activeSessions: normalizeActiveSessions(sourceState.activeSessions),
     stoppedSessionIds: sourceState.stoppedSessionIds || [],
     sync: {
@@ -3436,27 +3514,6 @@ function buildSyncPayload(sourceState) {
     exportedAt: new Date().toISOString(),
     data: syncState,
   });
-}
-
-function compactSyncRecords(records) {
-  return Object.fromEntries(
-    Object.entries(records)
-      .map(([date, entries]) => [
-        date,
-        (entries || []).map((record) => {
-          const compact = {};
-          Object.entries(record || {}).forEach(([key, value]) => {
-            const isEmpty = value === "" || value === null || value === undefined || value === false || (Array.isArray(value) && !value.length);
-            const isUnusedDefault = key === "reminderMinutes" && record.type !== "vaccine" && Number(value) === 60;
-            if (!isEmpty && !isUnusedDefault) {
-              compact[key] = value;
-            }
-          });
-          return compact;
-        }),
-      ])
-      .filter(([, entries]) => entries.length)
-  );
 }
 
 function makeJsonSafe(value) {
@@ -3938,9 +3995,15 @@ function isDuplicateImportedRecord(date, record) {
   );
 }
 
-function renderSyncStatus(message) {
-  elements.syncStatus.textContent = localSaveError || message;
-  elements.homeSyncStatus.textContent = localSaveError || message;
+function renderSyncStatus(message, short = message) {
+  const detail = localSaveError || lastPushIssue || message;
+  const home = localSaveError ? "Local save failed. Check Settings." : lastPushIssue ? "Sync pending. See details" : short;
+  if (elements.syncStatus.textContent !== detail) elements.syncStatus.textContent = detail;
+  if (elements.homeSyncStatus.textContent !== home) elements.homeSyncStatus.textContent = home;
+  elements.homeSyncDetails.title = detail;
+  const warning = Boolean(localSaveError || lastPushIssue);
+  elements.homeSyncDetails.classList.toggle("sync-warning", warning);
+  document.querySelectorAll('.nav-button[data-view="profile"]').forEach(button => button.classList.toggle("sync-warning", warning));
 }
 
 function showToast(message, duration = 3200) {
@@ -3958,6 +4021,7 @@ async function pushFirebaseSync() {
 }
 
 async function pushFirebaseSyncExclusive() {
+  if (googleAccountUI?.busy || googleAccountUI?.paused) return false;
   const settings = validateFirebaseSettings();
   if (!settings) {
     return false;
@@ -3976,7 +4040,7 @@ async function pushFirebaseSyncExclusive() {
     state.sync.lastSync = new Date().toLocaleString();
     if (!persist({ skipAutoSync: true })) { markFirebasePushPending(); return false; }
     const fullySynced = finishSuccessfulFirebaseOperation(syncingRevision, syncingToken);
-    renderSyncStatus(fullySynced ? [`Confirmed by Firebase at ${state.sync.lastSync}.`, PuppySync.capacityWarning(writtenPayload)].filter(Boolean).join(" ") : "New changes saved on this device. Finishing sync...");
+    showWriteStatus(fullySynced, writtenPayload);
     return true;
   } catch (error) {
     queueFirebaseRetry(`Firebase push failed: ${getFirebaseErrorMessage(error)}`);
@@ -3990,6 +4054,7 @@ async function pullFirebaseSync({ confirmPending = true } = {}) {
 }
 
 async function pullFirebaseSyncExclusive({ confirmPending = true } = {}) {
+  if (googleAccountUI?.busy || googleAccountUI?.paused) return false;
   const settings = validateFirebaseSettings();
   if (!settings) {
     return false;
@@ -4018,19 +4083,18 @@ async function pullFirebaseSyncExclusive({ confirmPending = true } = {}) {
     const mergeOptions = {
       preferRemoteDefaults: firstPull,
       firstPull,
-      preserveRemoteRecords: firstPull,
       checkTarget,
     };
     const result = pendingLocalPush
       ? await mergeFirebasePull(services, ref, mergeOptions)
       : await readFirebasePull(services, ref, mergeOptions);
     if (!result.found) {
-      renderSyncStatus("No Firebase puppy book found for this sync code. Push first from one phone.");
+      renderSyncStatus("Your connected puppy book was not found. Local data is kept; check your Google account before syncing again.");
       return false;
     }
     state.sync.lastSync = new Date().toLocaleString();
     if (!persist({ skipAutoSync: true })) { markFirebasePushPending(); return false; }
-    if (result.wrote) {
+    if (result.confirmed) {
       finishSuccessfulFirebaseOperation(syncingRevision, syncingToken);
     } else if (result.needsPush || localChangeRevision > syncingRevision) {
       markFirebasePushPending();
@@ -4057,7 +4121,7 @@ async function pullFirebaseSyncExclusive({ confirmPending = true } = {}) {
   }
 }
 
-function scheduleAutoFirebaseSync(delay = 900) {
+function scheduleAutoFirebaseSync(delay = 200) {
   if (importInProgress || persistOptions.skipAutoSync || !hasFirebaseSettings()) {
     return;
   }
@@ -4089,7 +4153,7 @@ async function autoFirebaseSyncExclusive() {
   const syncingRevision = localChangeRevision;
   const syncingToken = state._pendingSync;
   let syncSucceeded = false;
-  renderSyncStatus("Auto-syncing with Firebase...");
+  renderSyncStatus("Auto-syncing with Firebase...", "Syncing...");
   try {
     const settings = validateFirebaseSettings();
     if (!settings) {
@@ -4105,8 +4169,7 @@ async function autoFirebaseSyncExclusive() {
     if (!persist({ skipAutoSync: true })) { markFirebasePushPending(); return; }
     syncSucceeded = true;
     const fullySynced = finishSuccessfulFirebaseOperation(syncingRevision, syncingToken);
-    renderSyncStatus(fullySynced ? [`Confirmed by Firebase at ${state.sync.lastSync}.`, PuppySync.capacityWarning(writtenPayload)].filter(Boolean).join(" ") : "New changes saved on this device. Finishing sync...");
-    if (fullySynced) showToast("Saved and confirmed by Firebase.", 1800);
+    showWriteStatus(fullySynced, writtenPayload);
   } catch (error) {
     queueFirebaseRetry(`Auto-sync failed: ${getFirebaseErrorMessage(error)}`);
   } finally {
@@ -4117,18 +4180,23 @@ async function autoFirebaseSyncExclusive() {
   }
 }
 
+function showWriteStatus(confirmed, payload) {
+  if (confirmed) renderSyncStatus([`Confirmed by Firebase at ${state.sync.lastSync}.`, PuppySync.capacityWarning(payload)].filter(Boolean).join(" "), "Synced");
+  else renderSyncStatus("New changes saved on this device. Finishing sync...", "Changes pending");
+}
+
 function queueFirebaseRetry(message) {
   markFirebasePushPending();
+  const reason = message.trim().replace(/[.\s]+$/, "");
   if (!hasFirebaseSettings()) {
-    renderSyncStatus(`${message} Add sync settings, then try again.`);
-    showToast(`${message}. Add sync settings, then try again.`, 9000);
+    lastPushIssue = `${reason}. Sign in with Google to reconnect. Your changes are kept on this device.`;
+    renderSyncStatus(lastPushIssue);
     return;
   }
   firebaseRetryCount += 1;
   const delay = Math.min(60000, 5000 * firebaseRetryCount);
-  const retryMessage = `${message}. Changes remain on this device. Retrying in ${Math.round(delay / 1000)} sec while the app is open, or when you reopen it.`;
-  renderSyncStatus(retryMessage);
-  showToast(retryMessage, 9000);
+  lastPushIssue = `${reason}. Saved on this device; retrying in ${delay / 1000} seconds or on reopening.`;
+  renderSyncStatus(lastPushIssue);
   window.clearTimeout(firebaseRetryTimer);
   firebaseRetryTimer = window.setTimeout(() => {
     firebaseRetryTimer = null;
@@ -4142,6 +4210,7 @@ function hasPendingFirebasePush() {
 }
 
 function clearFirebaseRetry() {
+  lastPushIssue = "";
   firebaseRetryCount = 0;
   window.clearTimeout(firebaseRetryTimer);
   firebaseRetryTimer = null;
@@ -4174,9 +4243,16 @@ function markFirebasePushComplete() {
 function finishSuccessfulFirebaseOperation(syncingRevision, syncingToken) {
   clearFirebaseRetry();
   const storedToken = JSON.parse(localStorage.getItem(storageKey) || "{}")._pendingSync;
-  if (localChangeRevision === syncingRevision && state._pendingSync === syncingToken && storedToken === syncingToken) {
+  const samePending = state._pendingSync === syncingToken && storedToken === syncingToken;
+  const acknowledgedElsewhere = !state._pendingSync && !storedToken;
+  if (localChangeRevision === syncingRevision && (samePending || acknowledgedElsewhere)) {
     delete state._pendingSync;
     if (!persist({ skipAutoSync: true })) return false;
+    if (state._pendingSync) {
+      markFirebasePushPending();
+      scheduleAutoFirebaseSync(350);
+      return false;
+    }
     markFirebasePushComplete();
     return true;
   }
@@ -4187,72 +4263,34 @@ function finishSuccessfulFirebaseOperation(syncingRevision, syncingToken) {
 }
 
 async function writeMergedFirebasePayload(services, ref, checkTarget = () => {}) {
-  if (navigator.onLine === false) throw new Error("Offline. Saved changes will retry when the app is online");
-  const localSnapshot = state.sync.lastSync ? makeJsonSafe(state) : removeStarterSampleRecords(makeJsonSafe(state));
-  let writtenPayload = null;
-  await services.runTransaction(services.db, async (transaction) => {
-    const snapshot = await transaction.get(ref);
-    checkTarget();
-    let mergedState = makeJsonSafe(localSnapshot);
-    if (snapshot.exists()) {
-      const rawRemote = PuppySync.remoteData(snapshot.data().bookData);
-      const remoteState = migrateState(rawRemote);
-      mergedState = mergeStates(localSnapshot, remoteState, { preferRemoteDefaults: !localSnapshot.sync.lastSync, rawRemote });
-    }
-    writtenPayload = buildSyncPayload(mergedState);
-    transaction.set(ref, {
-      bookData: writtenPayload,
-      updatedAt: new Date().toISOString(),
-    });
-  });
-  if (!writtenPayload) {
-    throw new Error("Firebase transaction did not prepare data");
-  }
-  await verifyFirebaseWrite(services, ref, writtenPayload);
-  checkTarget();
-  mergeSyncedPayload(writtenPayload, { firstPull: !localSnapshot.sync.lastSync, preferRemoteDefaults: !localSnapshot.sync.lastSync, baseline: localSnapshot });
-  return writtenPayload;
+  const firstPull = !state.sync.lastSync;
+  const result = await mergeFirebasePull(services, ref, { firstPull, preferRemoteDefaults: firstPull, checkTarget, allowCreate: true });
+  return result.payload;
 }
 
 async function mergeFirebasePull(services, ref, options = {}) {
   if (navigator.onLine === false) throw new Error("Offline. Saved changes will retry when the app is online");
-  const localSnapshot = makeJsonSafe(state);
-  let writtenPayload = null;
-  let found = false;
-  let summary = { localOnly: 0, remoteOnly: 0 };
-  await services.runTransaction(services.db, async (transaction) => {
-    const snapshot = await transaction.get(ref);
-    options.checkTarget?.();
-    if (!snapshot.exists()) {
-      return;
-    }
-    found = true;
-    const rawRemote = PuppySync.remoteData(snapshot.data().bookData);
-    const remoteState = migrateState(rawRemote);
-    const localState = options.firstPull ? removeStarterSampleRecords(localSnapshot) : localSnapshot;
-    summary = getRecordMergeSummary(localState, remoteState);
-    const mergedState = mergeStates(localState, remoteState, { ...options, rawRemote });
-    writtenPayload = buildSyncPayload(mergedState);
-    transaction.set(ref, {
-      bookData: writtenPayload,
-      updatedAt: new Date().toISOString(),
-    });
-  });
-  if (!found) {
-    return { found: false, payload: null, summary };
-  }
-  if (!writtenPayload) {
-    throw new Error("Firebase merge did not prepare data");
-  }
-  await verifyFirebaseWrite(services, ref, writtenPayload);
-  options.checkTarget?.();
-  mergeSyncedPayload(writtenPayload, { ...options, baseline: localSnapshot });
-  return { found: true, payload: writtenPayload, summary, wrote: true, needsPush: false };
+  const baseline = makeJsonSafe(state);
+  const local = options.firstPull ? removeStarterSampleRecords(baseline) : baseline;
+  const result = await PuppySync.commitBook(services, ref, (previous, rawRemote) => {
+    if (!previous) return options.allowCreate ? { payload: buildSyncPayload(local) } : null;
+    const remote = migrateState(rawRemote);
+    return { payload: buildSyncPayload(mergeStates(local, remote, { ...options, rawRemote })),
+      summary: options.allowCreate ? null : getRecordMergeSummary(local, remote) };
+  }, options.checkTarget || (() => {}));
+  if (!result) return { found: false };
+  mergeSyncedPayload(result.confirmed, { ...options, baseline });
+  return { found: true, payload: result.confirmed, summary: result.summary, confirmed: true };
 }
 
 async function readFirebasePull(services, ref, options = {}) {
-  const baseline = makeJsonSafe(state);
+  const baseline = options.firstPull ? makeJsonSafe(state) : null;
   const snapshot = await PuppySync.readWithTimeout(services.getDoc(ref));
+  options.checkTarget?.();
+  return applyFirebaseSnapshot(snapshot, options, baseline);
+}
+
+function applyFirebaseSnapshot(snapshot, options = {}, baseline = null) {
   options.checkTarget?.();
   if (!snapshot.exists()) {
     return { found: false, payload: null, summary: { localOnly: 0, remoteOnly: 0 }, wrote: false, needsPush: false };
@@ -4260,51 +4298,13 @@ async function readFirebasePull(services, ref, options = {}) {
   const storedPayload = snapshot.data().bookData;
   const rawRemote = PuppySync.remoteData(storedPayload);
   const remoteState = migrateState(rawRemote);
-  const localState = options.firstPull ? removeStarterSampleRecords(makeJsonSafe(state)) : makeJsonSafe(state);
-  const summary = getRecordMergeSummary(localState, remoteState);
-  const mergedState = mergeStates(localState, remoteState, { ...options, rawRemote });
-  const needsPush = storedPayload?.storageFormat !== "compact-v1" || hasMergedStateChanges(remoteState, mergedState);
-  const payload = buildSyncPayload(mergedState);
-  mergeSyncedPayload(payload, { ...options, baseline });
-  return { found: true, payload, summary, wrote: false, needsPush };
-}
-
-async function verifyFirebaseWrite(services, ref, expectedPayload) {
-  const snapshot = await PuppySync.readWithTimeout(services.getDoc(ref));
-  if (!snapshot.exists()) {
-    throw new Error("Firebase write verification failed: puppy book was not found after push");
-  }
-  const remotePayload = snapshot.data().bookData;
-  PuppySync.assertRecordsPresent(expectedPayload, remotePayload);
-}
-
-function findMissingSyncData(expectedPayload, remotePayload) {
-  const expected = getPayloadData(expectedPayload);
-  const remote = getPayloadData(remotePayload);
-  const missing = [];
-  const remoteRecordSignatures = new Set(getRecordSignatures(remote.records || {}));
-  getRecordSignatures(expected.records || {}).forEach((signature) => {
-    if (!remoteRecordSignatures.has(signature)) {
-      missing.push(`record ${signature.split("|")[0]}`);
-    }
-  });
-  const remoteSessions = new Set(getActiveSessionSignatures(remote.activeSessions || {}));
-  const remoteStopped = new Set(remote.stoppedSessionIds || []);
-  Object.entries(normalizeActiveSessions(expected.activeSessions || {})).forEach(([, session]) => {
-    if (remoteStopped.has(session.id)) {
-      return;
-    }
-    const signature = [session.id || "", session.type || "", session.start || "", session.updatedAt || ""].join("|");
-    if (!remoteSessions.has(signature)) {
-      missing.push(`active ${signature.split("|")[0]}`);
-    }
-  });
-  (expected.stoppedSessionIds || []).forEach((id) => {
-    if (!remoteStopped.has(id)) {
-      missing.push(`stopped ${id}`);
-    }
-  });
-  return missing;
+  const localState = options.firstPull ? removeStarterSampleRecords(state) : state;
+  const summary = options.quiet ? null : getRecordMergeSummary(localState, remoteState);
+  const mergedState = mergeStates(localState, remoteState, { ...options, rawRemote, baseline });
+  const digest = PuppySync.fingerprint(mergedState);
+  const needsPush = storedPayload?.storageFormat !== "compact-v1" || PuppySync.fingerprint(remoteState) !== digest;
+  applyMergedState(mergedState, digest);
+  return { found: true, payload: storedPayload, summary, needsPush };
 }
 
 function getPayloadData(payload) {
@@ -4361,23 +4361,34 @@ function getActiveSessionSignatures(activeSessions) {
 }
 
 function hasFirebaseSettings() {
-  return Boolean(state.sync.code && state.sync.code.length >= 12 && state.sync.firebaseConfig);
+  return !googleAccountUI?.busy && !googleAccountUI?.paused && Boolean(state.sync.code && state.sync.code.length >= 12 && state.sync.firebaseConfig);
 }
 
-function startFirebaseSyncLifecycle() {
-  window.addEventListener("storage", (event) => {
+function handleStoredBook(event) {
     if (event.key !== storageKey || !event.newValue) return;
     try {
-      const incoming = JSON.parse(event.newValue);
+      const incoming = JSON.parse(localStorage.getItem(storageKey) || event.newValue);
+      const previous = event.oldValue ? JSON.parse(event.oldValue) : null;
+      const acknowledged = PuppySync.isStorageAcknowledgement(state, migrateState(incoming), previous);
+      if (acknowledged) {
+        delete state._pendingSync;
+        clearFirebaseRetry(); markFirebasePushComplete();
+        renderSyncStatus("Confirmed by another open window.", "Synced");
+        window.clearTimeout(autoSyncTimer); autoSyncTimer = null;
+      }
       if (incoming._pendingSync) state._pendingSync = incoming._pendingSync;
       mergeSyncedPayload({ data: incoming });
       if (incoming._pendingSync) scheduleAutoFirebaseSync(350);
     } catch {
       renderSyncStatus("Another window's local save could not be read. This window's records are unchanged.");
     }
-  });
+}
+
+function startFirebaseSyncLifecycle() {
+  window.addEventListener("storage", handleStoredBook);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      stopFirebaseLiveUpdates();
       if (currentView === "profile") {
         saveProfileFormChanges();
       }
@@ -4389,22 +4400,30 @@ function startFirebaseSyncLifecycle() {
   });
   window.addEventListener("pageshow", (event) => handleAppResume({ force: Boolean(event.persisted) }));
   window.addEventListener("online", () => {
+    startFirebaseLiveUpdates();
     if (hasPendingFirebasePush()) {
       scheduleAutoFirebaseSync(150);
     } else {
       quietFirebaseRefresh({ force: true });
     }
   });
-  window.addEventListener("focus", () => quietFirebaseRefresh());
-  window.setInterval(() => quietFirebaseRefresh(), 30000);
+  window.addEventListener("offline", () => renderSyncStatus("Offline. Changes stay on this device and will retry when the connection returns.", "Offline"));
+  window.addEventListener("focus", () => handleAppResume());
+  window.addEventListener("pagehide", stopFirebaseLiveUpdates);
+  window.setInterval(() => { startFirebaseLiveUpdates(); quietFirebaseRefresh(); }, 30000);
   window.setTimeout(() => handleAppResume({ force: true }), 0);
 }
 
 function quietFirebaseRefresh({ force = false } = {}) {
   if (document.hidden || importInProgress || !hasFirebaseSettings() || (!force && Date.now() < nextQuietRefreshAt)) return Promise.resolve(false);
-  if (hasPendingFirebasePush() || state._pendingSync) { scheduleAutoFirebaseSync(150); return Promise.resolve(false); }
+  if (hasPendingFirebasePush() || state._pendingSync) {
+    if (!firebaseRetryTimer) scheduleAutoFirebaseSync(150);
+    return Promise.resolve(false);
+  }
+  if (!force && firebaseLiveReader?.healthy()) return Promise.resolve(false);
   if (!firebaseQuietPromise) firebaseQuietPromise = serializeFirebase(async () => {
     if (document.hidden || importInProgress || hasPendingFirebasePush() || state._pendingSync) return false;
+    if (!force && firebaseLiveReader?.healthy()) return false;
     const target = { code: state.sync.code, firebaseConfig: state.sync.firebaseConfig };
     nextQuietRefreshAt = Date.now() + 30000;
     try {
@@ -4413,7 +4432,7 @@ function quietFirebaseRefresh({ force = false } = {}) {
       const checkTarget = () => PuppySync.guardTarget(state.sync, target);
       checkTarget();
       const ref = services.doc(services.db, "puppy_books", target.code);
-      const result = await readFirebasePull(services, ref, { checkTarget });
+      const result = await readFirebasePull(services, ref, { checkTarget, quiet: true });
       quietRefreshFailures = 0;
       if (result.found && result.needsPush) { markFirebasePushPending(); scheduleAutoFirebaseSync(250); }
       return result.found;
@@ -4427,6 +4446,59 @@ function quietFirebaseRefresh({ force = false } = {}) {
   return firebaseQuietPromise;
 }
 
+function stopFirebaseLiveUpdates() {
+  profilePhoto?.stop();
+  firebaseLiveGeneration++;
+  firebaseLiveReader?.close();
+  firebaseLiveReader = null;
+  firebaseLiveTarget = null;
+}
+
+async function startFirebaseLiveUpdates() {
+  if (document.hidden || !hasFirebaseSettings()) { stopFirebaseLiveUpdates(); return; }
+  const target = { code: state.sync.code, firebaseConfig: state.sync.firebaseConfig };
+  const key = PuppySync.stable(target);
+  if (firebaseLiveTarget !== key) stopFirebaseLiveUpdates();
+  if (firebaseLiveReader && !firebaseLiveReader.closed()) return firebaseLiveReader;
+  if (firebaseLiveStartPromise) return firebaseLiveStartPromise;
+  const generation = firebaseLiveGeneration;
+  firebaseLiveTarget = key;
+  firebaseLiveStartPromise = (async () => {
+    const checkTarget = () => PuppySync.guardTarget(state.sync, target);
+    try {
+      const services = await getFirebaseServices(parseFirebaseConfig(target.firebaseConfig));
+      if (document.hidden || generation !== firebaseLiveGeneration) return;
+      checkTarget();
+      const ref = services.doc(services.db, "puppy_books", target.code);
+      if (profilePhoto) {
+        try { profilePhoto.select(photoScope()); profilePhoto.connect(services, target.code); }
+        catch { document.querySelector("#photoSyncStatus").textContent = "Photo sync is unavailable. Your records sync separately."; }
+      }
+      firebaseLiveReader = PuppySync.liveReader({
+        subscribe: (receive, fail) => services.onSnapshot(ref, { includeMetadataChanges: true }, receive, fail),
+        serialize: serializeFirebase,
+        apply: snapshot => {
+          if (importInProgress) return;
+          const firstPull = !state.sync.lastSync;
+          const result = applyFirebaseSnapshot(snapshot, { checkTarget, firstPull, preferRemoteDefaults: firstPull, quiet: true });
+          if (!result.found) return;
+          if (firstPull) { state.sync.lastSync = new Date().toLocaleString(); persist({ skipAutoSync: true }); }
+          if ((result.needsPush || state._pendingSync) && !firebaseRetryTimer) { markFirebasePushPending(); scheduleAutoFirebaseSync(250); }
+          if (!hasPendingFirebasePush()) renderSyncStatus("Live updates connected to Firebase.", "Connected");
+        },
+        onError: error => {
+          if (generation !== firebaseLiveGeneration || PuppySync.stable({ code: state.sync.code, firebaseConfig: state.sync.firebaseConfig }) !== key) return;
+          renderSyncStatus(`Live updates interrupted: ${getFirebaseErrorMessage(error)}. Local data is kept; automatic refresh will retry.`);
+        },
+      });
+      return firebaseLiveReader;
+    } catch (error) {
+      if (generation === firebaseLiveGeneration) renderSyncStatus(`Could not connect live updates: ${getFirebaseErrorMessage(error)}. Local data is kept; automatic refresh will retry.`);
+    }
+  })().finally(() => { firebaseLiveStartPromise = null; });
+  return firebaseLiveStartPromise;
+}
+
 async function handleAppResume({ force = false } = {}) {
   refreshAppForCurrentDay();
   const now = Date.now();
@@ -4438,27 +4510,34 @@ async function handleAppResume({ force = false } = {}) {
     return;
   }
   if (hasPendingFirebasePush()) {
+    startFirebaseLiveUpdates();
     scheduleAutoFirebaseSync(100);
     return;
   }
   resumeSyncInProgress = true;
   try {
-    await pullFirebaseSync({ confirmPending: false });
+    const reader = await startFirebaseLiveUpdates();
+    const current = reader && await reader.whenReady();
+    if (!document.hidden && !current) await pullFirebaseSync({ confirmPending: false });
   } finally {
     resumeSyncInProgress = false;
+    startFirebaseLiveUpdates();
   }
 }
 
 function mergeSyncedPayload(payload, options = {}) {
-  const localPhotos = state.photos;
-  const local = options.firstPull ? removeStarterSampleRecords(makeJsonSafe(state)) : makeJsonSafe(state);
+  const local = options.firstPull ? removeStarterSampleRecords(state) : state;
   const rawRemote = getPayloadData(payload);
   const remote = migrateState(rawRemote);
   const mergeOptions = { ...options, rawRemote };
-  const merged = mergeStates(local, remote, mergeOptions);
-  if (!hasMergedStateChanges(local, merged)) {
+  return applyMergedState(mergeStates(local, remote, mergeOptions));
+}
+
+function applyMergedState(merged, digest = PuppySync.fingerprint(merged)) {
+  if (PuppySync.fingerprint(state) === digest) {
     return false;
   }
+  const localPhotos = state.photos;
   createLocalBackup("before Firebase merge");
   Object.keys(state).forEach((key) => delete state[key]);
   Object.assign(state, merged);
@@ -4466,6 +4545,7 @@ function mergeSyncedPayload(payload, options = {}) {
   syncProfileWeightFromRecords();
   persist({ skipAutoSync: true });
   if (!isEditableElement(document.activeElement)) hydrateMainProfile();
+  if (currentView === "profile" && profileFormBaseline.size && !hasProfileDraft() && !isEditableElement(document.activeElement)) hydrateProfileForm();
   if (currentView !== "profile" && !editingRecordId && !calendarEditingRecordId && !isEditableElement(document.activeElement)) {
     hydrateProfileForm();
     refreshCurrentView();
@@ -4508,7 +4588,7 @@ function mergeStates(local, remote, options = {}) {
   const mayUseRemoteDefault = sectionName => preferRemoteDefaults && remoteHasSection(sectionName) &&
     (!(Date.parse(local[sectionName]?.updatedAt || "") || 0) ||
       (Date.parse(remote[sectionName]?.updatedAt || "") || 0) > (Date.parse(local[sectionName]?.updatedAt || "") || 0)) &&
-    (!options.baseline || stableJson(local[sectionName]) === stableJson(options.baseline[sectionName]));
+    (!options.baseline || PuppySync.stable(local[sectionName]) === PuppySync.stable(options.baseline[sectionName]));
   const chooseDefaultSection = (sectionName, localSection, remoteSection) =>
     mayUseRemoteDefault(sectionName) ? chooseRemoteSection(localSection, remoteSection) : chooseLatestSection(localSection, remoteSection);
   const merged = migrateState({ ...remote, ...local, photos: local.photos });
@@ -4563,29 +4643,6 @@ function removeStarterSampleRecords(sourceState) {
     records,
     deletedRecordIds: (sourceState.deletedRecordIds || []).filter((id) => !starterIds.has(id)),
   };
-}
-
-function hasMergedStateChanges(local, merged) {
-  return PuppySync.fingerprint(local) !== PuppySync.fingerprint(merged);
-}
-
-function stableJson(value) {
-  const canonicalize = (entry) => {
-    if (Array.isArray(entry)) {
-      return entry.map(canonicalize);
-    }
-    if (entry && typeof entry === "object") {
-      return Object.fromEntries(Object.keys(entry).sort().map((key) => [key, canonicalize(entry[key])]));
-    }
-    return entry;
-  };
-  return JSON.stringify(canonicalize(value));
-}
-
-function sameSignatureSet(left, right) {
-  const leftValues = Array.from(new Set(left)).sort();
-  const rightValues = Array.from(new Set(right)).sort();
-  return leftValues.length === rightValues.length && leftValues.every((value, index) => value === rightValues[index]);
 }
 
 function mergeBookmarks(localBookmarks, remoteBookmarks) {
@@ -4673,17 +4730,13 @@ function mergeRecords(localRecords, remoteRecords, deletedRecordIds = []) {
 }
 
 function validateFirebaseSettings() {
-  state.sync.code = elements.syncCode.value.trim();
-  state.sync.firebaseConfig = elements.firebaseConfig.value.trim();
-  persist({ skipAutoSync: true });
-
   if (!state.sync.code || !state.sync.firebaseConfig) {
-    renderSyncStatus("Add a sync code and Firebase config JSON first.");
+    renderSyncStatus("Sign in with Google to connect your existing puppy book.");
     return null;
   }
 
   if (state.sync.code.length < 12) {
-    renderSyncStatus("Firebase sync code must be at least 12 characters. Try something like leo-family-2026.");
+    renderSyncStatus("The saved book connection is invalid. Sign in with Google again; local data is kept.");
     return null;
   }
 
@@ -4692,86 +4745,21 @@ function validateFirebaseSettings() {
     if (!config.projectId) {
       throw new Error("Missing projectId");
     }
-    state.sync.firebaseConfig = JSON.stringify(config, null, 2);
-    elements.firebaseConfig.value = state.sync.firebaseConfig;
-    persist({ skipAutoSync: true });
     return config;
   } catch {
-    renderSyncStatus("Firebase config must include projectId. Paste the full firebaseConfig block from Project settings > General > SDK setup.");
+    renderSyncStatus("The app connection could not be read. Your records are kept; reconnect when online.");
     return null;
   }
 }
 
-function parseFirebaseConfig(value) {
-  let text = value.trim();
-  text = text
-    .replace(/\/\/.*$/gm, "")
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/^\s*export\s+/gm, "")
-    .trim();
-  const assignmentMatch = text.match(/(?:const|let|var)?\s*(?:window\.)?firebaseConfig\s*=\s*({[\s\S]*?})\s*;?/);
-  if (assignmentMatch) {
-    text = assignmentMatch[1];
-  }
-  text = text
-    .replace(/^(?:const|let|var)\s+firebaseConfig\s*=\s*/, "")
-    .replace(/^window\.firebaseConfig\s*=\s*/, "")
-    .replace(/^firebaseConfig\s*=\s*/, "")
-    .replace(/;$/, "")
-    .trim();
-  if (!text.startsWith("{") && text.includes("{") && text.includes("}")) {
-    text = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
-  }
-  if (!text.startsWith("{")) {
-    throw new Error("Not a config object");
-  }
-  try {
-    return JSON.parse(text.replace(/,\s*([}\]])/g, "$1"));
-  } catch {
-    const jsonish = text
-      .replace(/([{,]\s*)([A-Za-z0-9_]+)\s*:/g, '$1"$2":')
-      .replace(/,\s*([}\]])/g, "$1")
-      .replace(/'/g, '"');
-    return JSON.parse(jsonish);
-  }
-}
-
 async function getFirebaseServices(config) {
-  if (firebaseServices?.projectId === config.projectId) {
-    return firebaseServices;
-  }
-
-  const appModule = await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js");
-  const authModule = await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js");
-  const firestoreModule = await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js");
-  const appName = `puppy-record-book-${config.projectId}`;
-  const existingApp = appModule.getApps().find((app) => app.name === appName);
-  const app = existingApp || appModule.initializeApp(config, appName);
-  const auth = authModule.getAuth(app);
-  if (!auth.currentUser) {
-    await authModule.signInAnonymously(auth);
-  }
-  firebaseServices = {
-    projectId: config.projectId,
-    db: firestoreModule.getFirestore(app),
-    doc: firestoreModule.doc,
-    getDoc: firestoreModule.getDocFromServer,
-    runTransaction: firestoreModule.runTransaction,
-  };
-  return firebaseServices;
+  const services = await loadFirebaseServices(config);
+  if (config.bookAccess === "invitation-v1") await services.joinBook(state.sync.code);
+  return services;
 }
 
-function getFirebaseErrorMessage(error) {
-  if (error?.code === "auth/admin-restricted-operation") {
-    return "enable Anonymous sign-in in Firebase Authentication.";
-  }
-  if (error?.code === "permission-denied") {
-    return "check Firestore rules and make sure Anonymous Auth is enabled.";
-  }
-  if (error?.message?.includes("Failed to fetch")) {
-    return "check internet connection and Firebase project config.";
-  }
-  return error?.message || "check Firebase setup.";
+async function createFirebaseServices(config) {
+  return PuppyFirebase.create(config);
 }
 
 function handleTouchStart(event) {
@@ -4876,7 +4864,7 @@ async function refreshFromPullGesture() {
   try {
     if (!hasFirebaseSettings()) {
       refreshCurrentView();
-      showToast("Refreshed this phone. Add Firebase sync settings to pull shared data.");
+      showToast("Refreshed this device. Sign in with Google to sync.");
       return;
     }
 
@@ -5367,6 +5355,10 @@ function persist(options = {}) {
       const parsed = JSON.parse(stored);
       PuppySync.remoteData(parsed);
       const incoming = migrateState(parsed);
+      if (incoming._pendingSync && incoming._pendingSync !== state._pendingSync &&
+          incoming._pendingSync !== JSON.parse(lastPersistedStateJson || "{}")._pendingSync) {
+        state._pendingSync = state._pendingSync ? createId() : incoming._pendingSync;
+      }
       Object.assign(state, mergeStates(state, incoming));
     }
   } catch {
@@ -5390,15 +5382,16 @@ function persist(options = {}) {
     saved = true;
   } catch (error) {
     if (state.photos.length) {
+      const localPhotos = state.photos;
       state.photos = [];
-      elements.heroPhoto.src = defaultPhoto;
       try {
         serializedState = JSON.stringify(state);
         localStorage.setItem(storageKey, serializedState);
         saved = true;
-        showToast("Local storage was full, so the profile photo was removed. Records were kept.", 9000);
+        profilePhoto?.draw();
+        showToast("Device storage is full. Records were saved without the old device-only photo.", 9000);
       } catch {
-        saved = false;
+        if (!saved) state.photos = localPhotos;
       }
     }
   }
@@ -5412,7 +5405,7 @@ function persist(options = {}) {
     if (!options.skipAutoSync) {
       localChangeRevision += 1;
       markFirebasePushPending();
-      renderSyncStatus("Saved on this device. Waiting for Firebase confirmation.");
+      renderSyncStatus("Saved on this device. Waiting for Firebase confirmation.", "Sync pending");
     }
     if (!options.skipRecoveryBackup) {
       createLocalBackup("local save");
@@ -5421,39 +5414,6 @@ function persist(options = {}) {
   }
   persistOptions = {};
   return saved;
-}
-
-function imageFileToProfileDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => {
-      const maxSize = 360;
-      const scale = Math.min(1, maxSize / Math.max(image.naturalWidth, image.naturalHeight));
-      const width = Math.max(1, Math.round(image.naturalWidth * scale));
-      const height = Math.max(1, Math.round(image.naturalHeight * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const context = canvas.getContext("2d");
-      context.drawImage(image, 0, 0, width, height);
-      URL.revokeObjectURL(image.src);
-      resolve(canvas.toDataURL("image/jpeg", 0.78));
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(image.src);
-      fileToDataUrl(file).then(resolve).catch(reject);
-    };
-    image.src = URL.createObjectURL(file);
-  });
-}
-
-function fileToDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
 }
 
 function getAgeMonths(birthdayKey) {

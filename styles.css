@@ -52,6 +52,12 @@ button {
   padding: 12px;
 }
 
+.google-account { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0; min-width: 0; }
+.google-account .legal-note { overflow-wrap: anywhere; margin: 0; }
+.google-sign-in { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 44px; padding: 10px 14px; border: 1px solid #747775; border-radius: 4px; color: #1f1f1f; background: #fff; font: 600 14px 'Noto Sans', sans-serif; max-width: 100%; }
+.google-sign-in img { flex: 0 0 20px; }
+.google-sign-in:disabled { opacity: 0.6; cursor: wait; }
+
 .app-screen {
   position: relative;
   min-height: calc(100vh - 24px);
@@ -64,11 +70,14 @@ button {
 }
 
 .app-toast {
-  position: sticky;
-  top: max(8px, env(safe-area-inset-top));
+  position: fixed;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
   z-index: 20;
-  margin: 0 auto 10px;
-  max-width: 320px;
+  width: max-content;
+  max-width: min(320px, calc(100% - 32px));
   padding: 10px 12px;
   border-radius: 999px;
   background: rgba(37, 35, 31, 0.94);
@@ -79,6 +88,58 @@ button {
   text-align: center;
   box-shadow: 0 10px 24px rgba(37, 35, 31, 0.2);
 }
+
+.quick-log-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+#homeSyncDetails {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+  height: max(32px, 2.65em);
+  padding: 0;
+  background: transparent;
+  color: var(--leaf-dark);
+  text-align: right;
+  font-size: .75rem;
+  font-weight: 700;
+}
+
+.quick-log-messages {
+  display: grid;
+  min-width: 0;
+  line-height: 1.25;
+}
+#homeSyncStatus, #quickLogStatus {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#quickLogStatus { color: var(--muted); }
+#quickLogStatus:empty { display: none; }
+#homeSyncDetails.sync-warning { color: #8b421f; }
+.nav-button.sync-warning { position: relative; }
+.nav-button.sync-warning::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--paper);
+  border-radius: 50%;
+  background: var(--gold);
+}
+#syncStatus { height: 4.5em; overflow: auto; overflow-wrap: anywhere; }
+#photoSyncStatus { height: 3em; overflow: auto; overflow-wrap: anywhere; }
+#removeProfilePhoto:disabled { opacity: .5; cursor: default; }
 
 .pull-refresh-indicator {
   position: fixed;
@@ -559,6 +620,9 @@ input[readonly] { background-color: var(--cream); }
   margin-top: 12px;
 }
 
+.quick-log-panel { padding-bottom: 6px; }
+.quick-log-panel + .category-panel { margin-top: 6px; padding-top: 8px; }
+
 .feeding-plan-notice {
   margin-top: 12px;
   padding: 10px 12px;
@@ -711,8 +775,9 @@ input[readonly] { background-color: var(--cream); }
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 6px;
 }
+.active-session-timers:empty { display: none; }
 
 .active-session-timers button {
   padding: 6px 8px;
@@ -1403,7 +1468,8 @@ input[readonly] { background-color: var(--cream); }
   text-align: center;
 }
 
-.section-title span {
+.section-title span,
+#activeSessionCount {
   display: grid;
   place-items: center;
   min-width: 28px;

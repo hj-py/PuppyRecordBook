@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Puppy Record Book - Windows Sign-In</title>
+  <link rel="icon" href="./apple-touch-icon-v34.png" />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <style>body{padding:28px 20px}.desktop-auth{max-width:430px;margin:0 auto}.desktop-auth h1{font-size:24px;margin:14px 0}.desktop-auth p{overflow-wrap:anywhere}.desktop-auth img.logo{width:64px;height:64px;border-radius:8px}.desktop-auth .commands{display:flex;gap:12px;flex-wrap:wrap;margin-top:20px}#verificationCode{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}#accountEmail{color:#4b624f;font-weight:600}</style>
+</head>
+<body><main class="desktop-auth">
+  <img class="logo" src="./apple-touch-icon-v34.png" alt="" />
+  <h1>Puppy Record Book</h1><h2>Connect Windows</h2>
+  <p id="authMessage" role="status">Loading sign-in request...</p>
+  <p id="verificationCode"></p><p id="accountEmail"></p>
+  <div class="commands">
+    <button id="googleContinue" class="google-sign-in" type="button" disabled><img src="./google-g.png" width="20" height="20" alt="" />Continue with Google</button>
+    <button id="approveDesktop" class="primary-button" type="button" hidden>Connect Windows</button>
+    <button id="cancelDesktop" class="quiet-button" type="button">Cancel</button>
+  </div>
+</main>
+<script src="./sync-core.js"></script><script src="./firebase-client.js"></script><script src="./pairing-crypto.js"></script><script src="./desktop-signin.js"></script>
+</body></html>

@@ -98,8 +98,11 @@ section {
 
 .status-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
+#statusText { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#widgetSyncDetail { overflow-wrap: anywhere; }
 
 .feeding-plan-card {
   display: grid;
@@ -340,3 +343,7 @@ textarea {
   padding: 9px;
   resize: vertical;
 }
+ .google-account { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0; min-width: 0; }
+ .google-account span { overflow-wrap: anywhere; font-size: 12px; }
+ .google-sign-in { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 44px; padding: 10px 14px; border: 1px solid #747775; border-radius: 4px; color: #1f1f1f; background: #fff; font: 600 14px 'Noto Sans', sans-serif; max-width: 100%; }
+ .google-sign-in img { flex: 0 0 20px; }

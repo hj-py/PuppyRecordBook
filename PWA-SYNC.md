@@ -1,5 +1,28 @@
 # Puppy Record Book PWA and Sync
 
+For the current Firebase-hosted app, see [Firebase Hosting](FIREBASE-HOSTING.md)
+and [Google sign-in](GOOGLE-SIGNIN.md). The older setup instructions below are
+historical. In v114 the main photo can sync separately: choose it with the
+profile's + button. Only the thumbnail is shared, not an album or the original
+file. Settings > App & Sync > Remove profile photo clears the shared thumbnail.
+
+## Google Sign-In (Web v112 / Windows v33)
+
+Google sign-in reuses the same existing book. Windows opens the normal browser
+for a matching-code approval and protects its saved session using Windows
+DPAPI. No records are cleared, no export/import is required, and the free Spark
+project remains without billing. See `GOOGLE-SIGNIN.md` for instructions,
+invitation fallback and the verified test scope.
+
+## November 10 Firebase Copy (Web v111 / Windows v32)
+
+The new, separate Firebase-hosted copy uses a free Spark project in Frankfurt.
+It adds foreground live web updates, compressed Windows transfers and faster
+visible revision checks. The old website/database remain separate and intact.
+See `FIREBASE-HOSTING.md` for the private invitation setup, phone-backup transfer,
+new access rules, quota limits and verification details. Do not clear old phone
+storage or assume records logged later in the old app transfer automatically.
+
 ## November 5 Sync Follow-Up (Web v110 / Windows v31)
 
 - Quiet incoming-update checks run approximately every 30 seconds while the web app is visible. Windows checks every 30 seconds while visible, or every two minutes while hidden, and checks again when activated. These checks do not save or redraw an unchanged book. Windows checks the document revision before downloading the full book again. Reads count against Firebase usage.

@@ -1,0 +1,10 @@
+{
+  "name": "puppy-record-book",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test tests/sync.test.cjs tests/receipts-photo.test.cjs tests/google-account.test.cjs",
+    "stage": "node tools/stage-firebase.cjs",
+    "start": "node tools/dev-server.cjs"
+  }
+}

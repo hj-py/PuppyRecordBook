@@ -1,5 +1,59 @@
 # Sync and Data-Safety Audit
 
+## November 12: Stable Controls, Receipts and One Photo
+
+Web v114 reserves space for sync status. Routine retries no longer insert
+banners above the header; the home status opens the full cause in Settings.
+The compact browser widget no longer redraws every record on a timer. The main
+app preserves the actual Stop button while its clock ticks.
+
+Main and browser widget share one merge/confirmation routine. A committed
+transaction read can acknowledge an already-saved retry without rewriting the
+book. After a write, a mismatching watch-based read is rechecked with a separate
+server transaction; a second mismatch leaves edits pending. We merge the
+confirmed version, not the older outbound copy. Windows v35 also checks for
+local-only records even when the incoming merge would leave its UI unchanged.
+
+The optional portrait is one member-only Firestore document at
+`puppy_books/{book}/profile_assets/main`. An image is re-encoded locally to
+JPEG (at most 360 px, 48 KiB), without original metadata. Photo uploads, retries
+and removals are isolated from the log. The per-book pending image survives
+reload. Newer selections win by timestamp and ID; clearing the image retains
+only a version marker. Legacy device-only images are not silently shared.
+No Cloud Storage, Functions or paid billing plan is used. Firestore quotas
+still apply; the main record document still has the 1 MiB limit.
+
+## Follow-Up: 2026-11-11
+
+Web v113 and Windows v34 remove manual connection fields without deleting their
+existing internal connection or Google session. Google discovery also supports a
+fresh Windows install. Browser connection validation is now read-only rather
+than saving/normalizing the entire book before each sync. New-log debounce is
+200ms in browsers and 250ms on Windows. Reopening browsers prefers an applied
+authoritative listener event, with timed direct-read fallback, avoiding a serial
+full pull before starting the listener. Windows visible checks are six seconds;
+hidden checks remain 120 seconds to limit free-tier reads. Merge, receipt,
+pending-edit and retry safeguards remain. See `GOOGLE-SIGNIN.md` for security
+assumptions, compatibility and remaining limitations.
+
+## Google Authentication Follow-Up
+
+Web v112 / Windows v33 change authentication without moving record storage.
+Account changes preserve local data and pending markers. Wrong-book accounts
+are blocked. Untouched settings fields cannot replace newly received defaults
+when the user leaves the settings page/dialog. See `GOOGLE-SIGNIN.md` for the
+browser-to-Windows encrypted approval, rule tests and remaining limits.
+
+## Follow-Up: 2026-11-10
+
+Web v111 receives authoritative Firestore snapshots while visible rather than
+waiting for a poll. Listener events share the transaction queue and never clear
+pending saves or treat cached/local write echoes as server confirmation.
+Windows v32 uses compressed responses and 10-second visible revision checks.
+The new project disables unnecessary book-data indexes. Its invitation-scoped
+rules and free-only Firebase Hosting copy are described in `FIREBASE-HOSTING.md`.
+The original Firebase project and GitHub Pages site are not replaced.
+
 ## Follow-Up: 2026-11-05
 
 The cloud document was readable, but it contained newer records and feeding settings that the running Windows widget had not received. Version 30 retried pending writes but did not regularly read changes from other devices. A second problem was inconsistent same-timestamp record comparison between Windows and JavaScript.

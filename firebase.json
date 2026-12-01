@@ -1,0 +1,11 @@
+{
+  "hosting": {
+    "public": "firebase-public",
+    "ignore": ["**/.*", "**/node_modules/**"],
+    "headers": [
+      {"source": "**", "headers": [{"key": "Cache-Control", "value": "no-cache"}, {"key": "X-Content-Type-Options", "value": "nosniff"}, {"key": "Referrer-Policy", "value": "no-referrer"}]}
+    ]
+  },
+  "firestore": {"rules": "firestore.rules", "indexes": "firestore.indexes.json"},
+  "auth": {"providers": {"anonymous": true, "googleSignIn": {"oAuthBrandDisplayName": "Puppy Record Book", "supportEmail": "hyunjooyoon93@gmail.com", "authorizedRedirectUris": ["https://puppy-record-book-hjpy.firebaseapp.com/__/auth/handler", "https://puppy-record-book-hjpy.web.app/__/auth/handler"]}}}
+}

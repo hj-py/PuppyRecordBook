@@ -1,5 +1,5 @@
-const cacheName = "puppy-record-book-v110";
-const appShell = ["./", "./index.html", "./styles.css", "./sync-core.js", "./record-editing.js", "./app.js", "./quick-widget.html", "./quick-widget.js", "./quick-widget.css", "./manifest.json", "./icon.svg", "./apple-touch-icon-v34.png"];
+const cacheName = "puppy-record-book-v115";
+const appShell = ["./", "./index.html", "./styles.css", "./sync-core.js", "./record-editing.js", "./profile-photo.js", "./app.js", "./quick-widget.html", "./quick-widget.js", "./quick-widget.css", "./manifest.json", "./icon.svg", "./apple-touch-icon-v34.png", "./firebase-client.js", "./google-account-ui.js", "./google-g.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(appShell)));
@@ -20,7 +20,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (new URL(event.request.url).origin !== self.location.origin) {
+  const url = new URL(event.request.url);
+  // Firebase owns these authentication/configuration endpoints, not the offline shell.
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/__/")) {
     return;
   }
 

@@ -1,0 +1,40 @@
+{
+  "syntheticOnly": true,
+  "id": "0123456789abcdef0123456789abcdef",
+  "responder": "fixture-google-user",
+  "request": {
+    "requesterUid": "fixture-windows-user",
+    "bookCode": "fixture-family-book-code",
+    "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcU5g3ILlH6Usv/t79V/HUu9+vWGCp0wi3H0pIaln9G7XtXJzkSSXc3G8GuBql2qiNrT4ZGSFAYPKbl7zUQRWfQ==",
+    "challengeHash": "Iz114vnae/d5u38+buwQKVuNuf2V4CSqlW7oNp5jkqk=",
+    "expiresAt": "2099-01-01T00:00:00.000Z"
+  },
+  "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgPPFdm0GURouTfMrE1mkixEBf4kEYHjNEoQ5Bg900fkqhRANCAARxTmDcguUfpSy/+3v1X8dS7369YYKnTCLcfSkhqWf0bte1cnORJJdzcbwa4GqXaqI2tPhkZIUBg8puXvNRBFZ9",
+  "reply": {
+    "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEp36GkQaV2H9I07GTZp3bilQ4Ci6sEdtOLMuuv5WG5sPW85i/OhpLqOl4k0D5hIy6pGNnA18lWBSEKkZMBdDuNA==",
+    "iv": "akSHk9cedG/QUHpH",
+    "ciphertext": "HZyVRjxNiyfFtAnprQm1lOYVlrVa+i6OnNalKaOhJfZNjAZ7kckzg+GUavb2ENX9UywCFF75dpP3xCoJLf4v0YpxRWni7nUSzVGky4oxVG+Lzmr1oXn2HWVBEsov0xkoDxUMzU9wH9k0G/EQUoGJ68pK2KpuWk4LUusBoNcP+/gEYo0URaacaFoN1yFAlcTGCxcwVy0k+74JS+dxFLKrSkMPx+dBkiM1L7bwWpGf3CVf9J5JD8FRqE8mgTqzv9YI8RyDDojEikH0v31Kl6N4/8H7RbNm1eO4Cqc3bVu/t3kOB0X4PqEi0Vw2UluhNR13W2G5/y0vjEfVPymRqh2tq8ELZgLqp7tn003o139nzy7DXSM5ZdRivl95BrzVb7wQc55X4H/smyc7x8anDvTC3Ap2NKi+R3Cwd6DEs9kDkDMxPy+ISwZZiMUeYwrVD0rr+jOZhoi3QoiNCECMI4kF7KnBGu7evK+DLPigExVXWDvbkSRCZ841rmsGvdsOOomIy+H19x6BzR4pjjDDaOB0CpQ6kmhYnw=="
+  },
+  "wrongProofReply": {
+    "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExxI4pCXRVtWWgdyllKYUgeSwtz5FL8YEJJuZ9lqbDg/IRKg4V8zopUzAEeSHhGc4haKr3SDwR6B2ScmcC0MNag==",
+    "iv": "GfXV3YoT9MPCTBdh",
+    "ciphertext": "f5jvERkYp9zsiHRBNFBFPtsi5VHtTyihl6vOvY35TxUbqAi72rIqWblOvAmml1NJJUGlGO6rETV2Z5KtX/AkUjGjKgsrX8t+IuamCu0yBTPK3Z0OcCM8SufTsLe2R5XfuSdpjlTLaWCGTZBsZDb3DspoPSDxBf4ZjLeClQfsQhPdz7pWlMzGRQTBJshJM9uiQqGw/1AI0daV1X4CL62J/mKdE+/EZnOVMDzdhYTEiguckI7HdCaWfgG1BgymnvnWgvKC4kSNZ982VGE2cmdqrFbrIoEEkc7b+oGBtWUbC52nx2VyFvw0kfSYDiJO96tZeujxX+5A43uPq++HgkAOajMzX8yrWhBssq256RGmtPF86cjeQ0aTC3bFBUYmtqO7NsgFV/Q4Ze4/ty1Zqr4r6LlWnQ9Zrip1GVtDqf/IyPM9nK/4wNOCrZidj67r0i9LOAAEFgT4mfywoUf4irpJMS823l+Jn8KmAjJs5q1KlI5gcGiC2F+5pJzSkRKp72YCCQ1ck6iicT0qiylqzXGI+DggD53isw=="
+  },
+  "unboundReply": {
+    "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEiw925H9YxljD1QqzUwnYZ3fO1AAH5YNyMiRhUgZid5MYd/vIAVZo2lEi8XbQKKw+6OQhjCBapsgXJb8jkIL+sg==",
+    "iv": "tO0PygvNWX3AOvht",
+    "ciphertext": "EaC76vyn5EsFI/HTqmbxAVlkLJwDjenmFpAQiE18or3TXRqgYQCq2kb5udotajaCaQzb6dnCGsSyWb3K2AeFl8ED4JX+53AK8PHQDce4HtWysUJFFmbvxVZmzydO57d1NMJ1qP0Lzkw8tRr9Acm5eLs6gWZj7swBKAOiEhKckiyTUnbSQvU7etqtjsjGTKq/53QtJYk4oL8dmpXKhkf3wTnfSyN2FWhrKrvcDEuV3bSwe+AfsQ2E9DtlT7H6whFv2LJ0IJIwXzzyMCqmo8EiloiT1uT4892X639gg9ZpZh3B/6RcOuyoc/b3zbnUSECK1EFARGGvCaXynK9THThP6+C44TqX2bGwpPvDshgGu0mDEmxSfoGjRFjzD1ydHsGsckxLItn3FJJZ4Djg4aw0JDLFXvXtb7T4bbtgR3PAkub1pNMT2Cc042MWIHP2Nn4edlfEnxgQ2Bt3BlTjeITUM0lOg82fIjFYQTajsgqAXvReWbreRM4ZaKiIPoDu1SVENEp86zvh5LBfLS5GsSzYVhKTyphykw=="
+  },
+  "payload": {
+    "projectId": "fixture-project",
+    "requestId": "0123456789abcdef0123456789abcdef",
+    "requesterUid": "fixture-windows-user",
+    "bookCode": "fixture-family-book-code",
+    "googleUid": "fixture-google-user",
+    "googleEmail": "fixture@example.test",
+    "idToken": "not-a-real-token",
+    "refreshToken": "not-a-real-refresh-token",
+    "proof": "z4ZmSNNBeCZoB06YkueYvRLMDjFKoTuXmtlMFLILhP8=",
+    "expiresAt": "2099-01-01T00:00:00.000Z"
+  }
+}

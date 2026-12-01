@@ -16,6 +16,25 @@ const book = (records = []) => ({
   foodSettings: { snacks: [], snackAmounts: {}, updatedAt: stamp }
 });
 const record = (id) => ({ id, type: 'pee', time: '10:00', updatedAt: stamp });
+test('connection identifiers are not exposed as settings fields in either browser app', () => {
+  for (const file of ['index.html', 'quick-widget.html']) {
+    const html = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    assert.doesNotMatch(html, /id=["'](?:syncCode|firebaseConfig)["']/);
+    assert.doesNotMatch(html, /Firebase config JSON|Sync code/);
+  }
+});
+test('the offline service worker never intercepts or caches Firebase authentication endpoints',async()=>{
+  const listeners={},puts=[];
+  const context=vm.createContext({URL,self:{location:{origin:'https://fixture.web.app'},addEventListener:(name,handler)=>listeners[name]=handler},
+    fetch:async()=>({ok:true,clone:()=>({})}),caches:{open:async()=>({put:(request)=>puts.push(request.url)})}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../sw.js'),'utf8'),context);
+  for(const pathname of ['/__/auth/handler?code=fixture','/__/auth/iframe','/__/firebase/init.json']) {
+    let intercepted=false;listeners.fetch({request:{method:'GET',url:'https://fixture.web.app'+pathname},respondWith:()=>intercepted=true});
+    assert.equal(intercepted,false);
+  }
+  let response;listeners.fetch({request:{method:'GET',url:'https://fixture.web.app/app.js'},respondWith:promise=>response=promise});
+  await response;await new Promise(setImmediate);assert.deepEqual(puts,['https://fixture.web.app/app.js']);
+});
 function app(file = 'app.js', stored = book(), storage = new Map()) {
   if (!storage.has('puppy-record-book-state')) storage.set('puppy-record-book-state', JSON.stringify(stored));
   const nodes = new Map();
@@ -34,7 +53,6 @@ function app(file = 'app.js', stored = book(), storage = new Map()) {
   vm.runInContext(main ? `
     createLocalBackup = () => {}; hydrateMainProfile = () => {}; hydrateProfileForm = () => {};
     refreshCurrentView = () => {}; renderReminderSections = () => {}; renderMain = () => {};
-    elements.syncCode.value = state.sync.code; elements.firebaseConfig.value = state.sync.firebaseConfig;
   ` : 'render = () => {}; updateWidgetTitle = () => {};', context);
   return { context, storage, run: code => vm.runInContext(code, context), state: () => JSON.parse(vm.runInContext('JSON.stringify(state)', context)) };
 }
@@ -55,14 +73,31 @@ function server(client, remote = book(), hooks = {}) {
           if (hooks.transactionRead) await hooks.transactionRead();
           return { exists: () => true, data: () => ({ bookData: snapshot }) };
         }, set: (_ref, data) => { staged = data.bookData; } });
-        if (hooks.commit) await hooks.commit();
-        current = clone(staged);
+        if (staged) {
+          if (hooks.commit) await hooks.commit();
+          current = clone(staged);
+        }
       } finally { active--; }
     }
   };
   client.context.fakeServices = services;
   client.run('getFirebaseServices = async () => fakeServices');
   return { data: () => clone(current.data), maximum: () => maximum };
+}
+test('validating the internal connection never rewrites saved records or pending markers', () => {
+  const value=book([record('keep')]);value._pendingSync='keep-pending';
+  const client=app('app.js',value),before=client.state(),saved=client.storage.get('puppy-record-book-state');
+  assert.equal(client.run('validateFirebaseSettings().projectId'),'fixture');
+  assert.deepEqual(client.state(),before);
+  assert.equal(client.storage.get('puppy-record-book-state'),saved);
+});
+for(const file of ['app.js','quick-widget.js']) {
+  test(`${file}: new changes queue within 200ms without delaying an in-flight operation`,()=>{
+    const client=app(file);
+    const delays=[];client.context.window.setTimeout=(_fn,delay)=>{delays.push(delay);return 1;};
+    client.run(file==='app.js'?'scheduleAutoFirebaseSync()':'pushSoon()');
+    assert.deepEqual(delays,[200]);
+  });
 }
 test('record merge is convergent, preserves both books and honors deletions', () => {
   const a = { [day]: [record('a'), record('deleted')] }, b = { [day]: [record('b'), record('a')] };
@@ -92,6 +127,141 @@ test('a timed-out read releases the queue and its late result cannot be applied'
   await Promise.resolve();
   assert.equal(applied,0);
 });
+
+test('SDK initialization is shared by concurrent callers and replaced config cannot reuse the old key', async () => {
+  let calls=0;
+  const load=core.cachedServices(async config=>({number:++calls, key:config.apiKey}));
+  const [a,b]=await Promise.all([load({projectId:'p',apiKey:'first'}),load({apiKey:'first',projectId:'p'})]);
+  assert.equal(a,b);
+  assert.equal(calls,1);
+  assert.equal((await load({projectId:'p',apiKey:'second'})).key,'second');
+  let failed=true;
+  const retry=core.cachedServices(async()=>{if(failed)throw Error('offline');return 'ok';});
+  await assert.rejects(retry({}),/offline/);
+  failed=false;
+  assert.equal(await retry({}),'ok');
+});
+
+test('live reader ignores cached and unconfirmed snapshots and coalesces incoming events behind a write', async () => {
+  const queue=core.serialQueue();
+  let release;
+  const write=queue(()=>new Promise(resolve=>{release=resolve;}));
+  await Promise.resolve();
+  let receive,fail,unsubscribed=0;
+  const seen=[],errors=[];
+  const reader=core.liveReader({serialize:queue,subscribe:(next,error)=>{receive=next;fail=error;return ()=>unsubscribed++;},apply:s=>seen.push(s.id),onError:e=>errors.push(e.message)});
+  receive({id:'cache',metadata:{fromCache:true}});
+  receive({id:'pending',metadata:{hasPendingWrites:true}});
+  assert.equal(reader.healthy(),false);
+  receive({id:'old',metadata:{}});
+  receive({id:'new',metadata:{}});
+  release();
+  await write; await queue(()=>{});
+  assert.deepEqual(seen,['new']);
+  fail(Error('permission denied'));
+  assert.equal(reader.healthy(),false);
+  assert.equal(unsubscribed,1);
+  assert.deepEqual(errors,['permission denied']);
+  receive({id:'late',metadata:{}});
+  await queue(()=>{});
+  assert.deepEqual(seen,['new']);
+});
+test('listener readiness waits for an applied server snapshot and releases fallback on timeout or close',async()=>{
+  const queue=core.serialQueue();let receive,release;
+  const reader=core.liveReader({serialize:queue,subscribe:next=>{receive=next;return()=>{};},apply:()=>new Promise(resolve=>{release=resolve;}),onError:()=>{}});
+  receive({metadata:{fromCache:true}});
+  assert.equal(await reader.whenReady(5),false);
+  receive({metadata:{}});
+  const waiting=reader.whenReady(1000);await new Promise(setImmediate);
+  release();assert.equal(await waiting,true);assert.equal(await reader.whenReady(),true);
+  reader.close();assert.equal(await reader.whenReady(),false);
+  const closing=core.liveReader({serialize:queue,subscribe:()=>()=>{},apply:()=>{},onError:()=>{}});
+  const cancelled=closing.whenReady(1000);closing.close();assert.equal(await cancelled,false);
+});
+test('a listener that switches to cache-only results becomes unhealthy until another server event',async()=>{
+  const queue=core.serialQueue();let receive;
+  const reader=core.liveReader({serialize:queue,subscribe:next=>{receive=next;return()=>{};},apply:()=>{},onError:()=>{}});
+  receive({metadata:{}});await queue(()=>{});assert.equal(reader.healthy(),true);
+  receive({metadata:{fromCache:true}});assert.equal(reader.healthy(),false);assert.equal(await reader.whenReady(5),false);
+  receive({metadata:{}});assert.equal(await reader.whenReady(1000),true);reader.close();
+});
+test('widget consumes another window confirmation without another push or clearing a newer edit',()=>{
+  const client=app('quick-widget.js',book([record('local')]));
+  client.run('setSyncPending(true);persist()');
+  const oldValue=client.storage.get('puppy-record-book-state');
+  const confirmed=JSON.parse(oldValue);delete confirmed._pendingSync;
+  const newValue=JSON.stringify(confirmed);client.storage.set('puppy-record-book-state',newValue);
+  client.context.change={key:'puppy-record-book-state',oldValue,newValue};
+  client.run('handleStoredBook(change)');assert.equal(client.state()._pendingSync,undefined);assert.equal(client.run('syncPending'),false);
+  assert.equal(client.storage.get('puppy-record-book-state'),newValue);
+  client.run(`state.records['${day}'].push({id:'newer',type:'pee'});setSyncPending(true);persist()`);
+  const token=client.state()._pendingSync;
+  client.run('handleStoredBook(change)');assert.equal(client.state()._pendingSync,token);assert.equal(client.run('syncPending'),true);
+  assert.ok(client.state().records[day].some(r=>r.id==='newer'));
+});
+test('main app consumes a same-token widget confirmation but keeps a newer pending edit',()=>{
+  const client=app('app.js',book([record('local')]));client.run('persist()');
+  const oldValue=client.storage.get('puppy-record-book-state'),confirmed=JSON.parse(oldValue);delete confirmed._pendingSync;
+  const newValue=JSON.stringify(confirmed);client.storage.set('puppy-record-book-state',newValue);
+  client.context.change={key:'puppy-record-book-state',oldValue,newValue};client.run('handleStoredBook(change)');
+  assert.equal(client.state()._pendingSync,undefined);assert.equal(client.run('hasPendingFirebasePush()'),false);
+  client.run(`state.records['${day}'].push({id:'newer',type:'pee'});persist()`);const token=client.state()._pendingSync;
+  client.run('handleStoredBook(change)');assert.equal(client.state()._pendingSync,token);assert.equal(client.run('hasPendingFirebasePush()'),true);
+});
+test('widget saving after an unseen pending change cannot discard its marker',()=>{
+  const client=app('quick-widget.js',book([record('local')]));
+  const incoming=book([record('other')]);incoming._pendingSync='unseen-pending';
+  client.storage.set('puppy-record-book-state',JSON.stringify(incoming));
+  client.run('persist()');const stored=JSON.parse(client.storage.get('puppy-record-book-state'));
+  assert.equal(stored._pendingSync,'unseen-pending');assert.equal(stored.records[day].length,2);assert.equal(client.run('syncPending'),true);
+});
+test('another window acknowledgement during a widget push does not restart a confirmed write',async()=>{
+  const client=app('quick-widget.js',book([record('local')]));client.run('setSyncPending(true);persist()');
+  let cloud,acknowledged=false;
+  cloud=server(client,book([record('remote')]),{read:async()=>{
+    if(acknowledged)return;acknowledged=true;
+    const incoming=cloud.data();incoming.sync=client.state().sync;delete incoming._pendingSync;
+    const oldValue=client.storage.get('puppy-record-book-state'),newValue=JSON.stringify(incoming);
+    client.storage.set('puppy-record-book-state',newValue);client.context.change={key:'puppy-record-book-state',oldValue,newValue};
+    client.run('handleStoredBook(change)');
+  }});
+  await client.run('syncNow()');assert.equal(client.state()._pendingSync,undefined);assert.equal(client.run('syncPending'),false);
+  assert.equal(cloud.data().records[day].length,2);
+});
+
+for (const file of ['app.js','quick-widget.js']) {
+  test(`${file}: live updates merge without waiting for a poll, retain pending edits, and cannot apply after hiding`, async () => {
+    const client=app(file,book([record('local')]));
+    server(client);
+    let receive;
+    client.context.fakeServices.onSnapshot=(_ref,options,next)=>{assert.equal(options.includeMetadataChanges,true);receive=next;return ()=>{};};
+    client.run(file==='app.js'?`state.records['${day}'].push({id:'pending-edit',type:'pee',time:'11:00'});persist();`:'setSyncPending(true);persist();');
+    await client.run('startFirebaseLiveUpdates()');
+    receive({metadata:{},exists:()=>true,data:()=>({bookData:{storageFormat:'compact-v1',data:book([record('remote')])}})});
+    await client.run('serializeFirebase(()=>{})');
+    assert.ok(client.state().records[day].some(r=>r.id==='local'));
+    assert.ok(client.state().records[day].some(r=>r.id==='remote'));
+    assert.ok(client.state()._pendingSync);
+    const before=client.state();
+    receive({metadata:{},exists:()=>true,data:()=>({bookData:{data:book([record('late')])}})});
+    client.run('stopFirebaseLiveUpdates()');
+    await client.run('serializeFirebase(()=>{})');
+    assert.deepEqual(client.state(),before);
+  });
+
+  test(`${file}: closing during SDK startup does not leave a hidden listener connected`, async () => {
+    const client=app(file);
+    server(client);
+    let release,subscriptions=0;
+    client.context.fakeServices.onSnapshot=()=>{subscriptions++;return ()=>{};};
+    client.context.loading=new Promise(resolve=>{release=resolve;});
+    client.run('getFirebaseServices=async()=>{await loading;return fakeServices;}');
+    const starting=client.run('startFirebaseLiveUpdates()');
+    client.run('stopFirebaseLiveUpdates()');
+    release(); await starting;
+    assert.equal(subscriptions,0);
+  });
+}
 
 test('equal-version conflicts choose time before amount in either merge order', () => {
   const early = {id:'same',type:'food',time:'10:00',amount:'20g',updatedAt:stamp};
@@ -343,6 +513,23 @@ test('PWA does not overwrite profile inputs while merging', () => {
   client.run('currentView = "profile"; hydrateProfileForm = () => { throw Error("overwrote form") };');
   client.context.payload = { data: book([record('from-phone')]) };
   assert.doesNotThrow(() => client.run('mergeSyncedPayload(payload)'));
+});
+test('main app cannot acknowledge an unseen edit from the widget while saving a receipt',async()=>{
+  const client=app('app.js',book([record('phone')]));
+  client.run('state._pendingSync="captured";persist({skipAutoSync:true})');
+  const cloud=server(client,book([record('server')]),{read:async()=>{
+    const incoming=JSON.parse(client.storage.get('puppy-record-book-state'));
+    if(incoming.records[day].some(r=>r.id==='widget'))return;
+    incoming.records[day].push(record('widget'));incoming._pendingSync='widget-edit';
+    client.storage.set('puppy-record-book-state',JSON.stringify(incoming));
+  }});
+  await client.run('pushFirebaseSync()');
+  assert.ok(client.state().records[day].some(r=>r.id==='widget'));
+  assert.ok(client.state()._pendingSync);
+  assert.ok(!cloud.data().records[day].some(r=>r.id==='widget'));
+  await client.run('pushFirebaseSync()');
+  assert.ok(cloud.data().records[day].some(r=>r.id==='widget'));
+  assert.equal(client.state()._pendingSync,undefined);
 });
 test('verification rejects an incomplete record even when its ID still exists', () => {
   const expected = book([{ ...record('a'), amount: '35g' }]);

@@ -1,0 +1,7 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    {"collectionGroup": "puppy_books", "fieldPath": "bookData", "indexes": []},
+    {"collectionGroup": "profile_assets", "fieldPath": "jpeg", "indexes": []}
+  ]
+}

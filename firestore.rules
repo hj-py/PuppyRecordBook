@@ -1,0 +1,109 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Admin-created book_invitations/{code} grants family access to holders of
+    // the private random code. Clients cannot read or enumerate invitations.
+    // book_memberships/{uid}: bookCode (string, 20-100 chars), owned by that UID.
+    // puppy_books/{code}: bookData (compact-v1 map), updatedAt (ISO string).
+    // puppy_books/{code}/profile_assets/main: one small JPEG, independent of record saves.
+    // google_book_access/{verifiedEmail}: admin-only bookCode grant.
+    // desktop_signins/{randomId}: expiring request and one encrypted response.
+    // An empty request bookCode lets a fresh Windows install discover the book
+    // only after explicit approval by a Google account with existing access.
+    function ownsMembership(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function validMembership(data) {
+      return data.keys().hasAll(['bookCode']) && data.keys().hasOnly(['bookCode']) &&
+        data.bookCode is string && data.bookCode.size() >= 20 && data.bookCode.size() <= 100 &&
+        exists(/databases/$(database)/documents/book_invitations/$(data.bookCode));
+    }
+    function isBookMember(code) {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/book_invitations/$(code)) &&
+        exists(/databases/$(database)/documents/book_memberships/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/book_memberships/$(request.auth.uid)).data.bookCode == code;
+    }
+    function isGoogle() {
+      return request.auth != null && request.auth.token.email is string && request.auth.token.email_verified == true &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+    function hasGoogleGrant(code) {
+      return isGoogle() && exists(/databases/$(database)/documents/google_book_access/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/google_book_access/$(request.auth.token.email.lower())).data.bookCode == code;
+    }
+    function hasOwnGoogleMembership() {
+      return isGoogle() && exists(/databases/$(database)/documents/book_memberships/$(request.auth.uid)) &&
+        isBookMember(get(/databases/$(database)/documents/book_memberships/$(request.auth.uid)).data.bookCode);
+    }
+    function hasAssignedGoogleGrant() {
+      return isGoogle() && exists(/databases/$(database)/documents/google_book_access/$(request.auth.token.email.lower())) &&
+        exists(/databases/$(database)/documents/book_invitations/$(get(/databases/$(database)/documents/google_book_access/$(request.auth.token.email.lower())).data.bookCode));
+    }
+    function canReadPairing(code) {
+      return isGoogle() && (code == '' ? (hasOwnGoogleMembership() || hasAssignedGoogleGrant()) :
+        (isBookMember(code) || hasGoogleGrant(code)));
+    }
+    function canApprovePairing(code) {
+      return isGoogle() && (code == '' ? hasOwnGoogleMembership() : isBookMember(code));
+    }
+    function validPairing(data) {
+      return data.keys().hasAll(['requesterUid', 'bookCode', 'publicKey', 'challengeHash', 'expiresAt']) &&
+        data.keys().hasOnly(['requesterUid', 'bookCode', 'publicKey', 'challengeHash', 'expiresAt', 'responderUid', 'reply']) &&
+        data.requesterUid is string && data.requesterUid.size() > 0 && data.requesterUid.size() <= 128 &&
+        data.bookCode is string && (data.bookCode == '' || data.bookCode.matches('^[a-zA-Z0-9_-]{20,100}$')) &&
+        data.publicKey is string && data.publicKey.size() == 124 &&
+        data.challengeHash is string && data.challengeHash.size() == 44 && data.expiresAt is timestamp;
+    }
+    function validReply(data) {
+      return data.responderUid == request.auth.uid && data.reply is map &&
+        data.reply.keys().hasAll(['publicKey', 'iv', 'ciphertext']) && data.reply.keys().hasOnly(['publicKey', 'iv', 'ciphertext']) &&
+        data.reply.publicKey is string && data.reply.publicKey.size() == 124 &&
+        data.reply.iv is string && data.reply.iv.size() == 16 &&
+        data.reply.ciphertext is string && data.reply.ciphertext.size() >= 100 && data.reply.ciphertext.size() <= 24000;
+    }
+    function validBook(data) {
+      return data.keys().hasAll(['bookData', 'updatedAt']) && data.keys().hasOnly(['bookData', 'updatedAt']) &&
+        data.updatedAt is string && data.updatedAt.size() <= 50 &&
+        data.bookData is map && data.bookData.version == 1 && data.bookData.storageFormat == 'compact-v1' &&
+        data.bookData.data is map && data.bookData.data.records is map &&
+        data.bookData.data.records.size() <= 20000;
+    }
+    function validPhoto(data) {
+      return data.keys().hasAll(['id', 'changedAt', 'jpeg']) && data.keys().hasOnly(['id', 'changedAt', 'jpeg']) &&
+        data.id is string && data.id.matches('^[a-f0-9]{32}$') &&
+        data.changedAt is int && data.changedAt > 0 && data.changedAt <= request.time.toMillis() + 86400000 &&
+        data.jpeg is string && (data.jpeg == '' || (data.jpeg.size() >= 8 && data.jpeg.size() <= 65536 &&
+        data.jpeg.size() % 4 == 0 && data.jpeg.matches('^/9j/[A-Za-z0-9+/]*={0,2}$')));
+    }
+    match /book_memberships/{uid} {
+      allow get: if ownsMembership(uid);
+      allow create, update: if ownsMembership(uid) && validMembership(request.resource.data);
+    }
+    match /google_book_access/{email} {
+      allow get: if isGoogle() && request.auth.token.email.lower() == email;
+    }
+    match /desktop_signins/{id} {
+      allow create: if id.matches('^[a-f0-9]{32}$') && validPairing(request.resource.data) &&
+        request.resource.data.keys().hasOnly(['requesterUid', 'bookCode', 'publicKey', 'challengeHash', 'expiresAt']) &&
+        request.resource.data.requesterUid == request.auth.uid &&
+        (request.resource.data.bookCode == '' || isBookMember(request.resource.data.bookCode)) &&
+        request.resource.data.expiresAt > request.time && request.resource.data.expiresAt <= request.time + duration.value(5, 'm');
+      allow get: if request.auth != null && (resource.data.requesterUid == request.auth.uid ||
+        (resource.data.expiresAt > request.time && canReadPairing(resource.data.bookCode)));
+      allow update: if validPairing(request.resource.data) && canApprovePairing(resource.data.bookCode) &&
+        resource.data.expiresAt > request.time && !('reply' in resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['responderUid', 'reply']) && validReply(request.resource.data);
+      allow delete: if request.auth != null && resource.data.requesterUid == request.auth.uid;
+    }
+    match /puppy_books/{code} {
+      allow get: if isBookMember(code);
+      allow create, update: if isBookMember(code) && validBook(request.resource.data);
+      match /profile_assets/main {
+        allow get: if isBookMember(code) && exists(/databases/$(database)/documents/puppy_books/$(code));
+        allow create, update: if isBookMember(code) &&
+          exists(/databases/$(database)/documents/puppy_books/$(code)) && validPhoto(request.resource.data);
+      }
+    }
+  }
+}
