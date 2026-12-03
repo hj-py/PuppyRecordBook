@@ -1,0 +1,30 @@
+name: Verify macOS Quick Log
+on:
+  push:
+    branches: [verify-macos-quicklog]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify app bundle
+        run: |
+          sw_vers
+          xcrun swiftc --version
+          bash MacBook/QuickLog/build.sh
+          app="MacBook/QuickLog/build/Puppy Quick Log Preview.app"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --strict "$app"
+      - name: Start isolated preview and launch native app
+        run: |
+          HOST=127.0.0.1 PORT=3000 node tools/dev-server.cjs > "$RUNNER_TEMP/preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3000/quick-widget.html | grep -q '<title>Puppy Quick Log</title>'
+          app="MacBook/QuickLog/build/Puppy Quick Log Preview.app"
+          open -n "$app"
+          sleep 5
+          pgrep -x PuppyQuickLog
